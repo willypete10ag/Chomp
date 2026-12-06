@@ -15,7 +15,7 @@
                                export.zip (days the phone already sent are kept)
     chomp user list            who keeps a log here
     chomp user add NAME        add a person with their own log and password (asks for it)
-                               (the dashboard's You > People does it with an invite link)
+                               (the dashboard's You > People does the same)
     chomp user password NAME   change someone's password (signs them out everywhere)
     chomp user rename OLD NEW  change someone's display name
     chomp user ingest-token NAME [--revoke]
@@ -126,7 +126,7 @@ def _new_password() -> str:
     """Ask twice, without echo. Piped input (no terminal) is read as one line."""
     if not sys.stdin.isatty():
         return sys.stdin.readline().rstrip("\n")
-    first = getpass.getpass("Password (at least 12 characters): ")
+    first = getpass.getpass(f"Password (at least {users.MIN_PASSWORD_LEN} characters): ")
     if getpass.getpass("Same password again: ") != first:
         raise users.UserError("the passwords didn't match")
     return first
@@ -141,11 +141,11 @@ def user_command(args, settings: Settings) -> None:
                 )
                 print(f"{row['name']}: {row['meals']} meals{owner}")
         elif args.action == "add":
-            users.add_user(c, args.name, _new_password(), settings.auth_password)
-            print(f"added {' '.join(args.name.split())}; they can sign in with that password now")
+            users.add_user(c, args.name, _new_password())
+            print(f"added {' '.join(args.name.split())}; they sign in with that name and password")
         elif args.action == "password":
             user = users.get_by_name(c, args.name)
-            users.set_password(c, user["id"], _new_password(), settings.auth_password)
+            users.set_password(c, user["id"], _new_password())
             print(f"changed {user['name']}'s password and signed them out everywhere")
         elif args.action == "rename":
             user = users.get_by_name(c, args.name)

@@ -74,7 +74,8 @@ log = logging.getLogger("chomp.web")
 
 PREFIX = "/app"
 COOKIE = "chomp_session"
-SESSION_TTL_S = 30 * 86400
+SESSION_TTL_S = 365 * 86400  # using the dashboard starts it again (#145)
+SESSION_RENEW_S = 86400  # at most one renewal a day
 # One range control on every Progress screen (#105): days, short label, what it reads as.
 # 0 is All: since the first record of that kind.
 RANGES = (
@@ -96,7 +97,7 @@ GOALS_PAGE = f"{PREFIX}/targets"  # the daily nutrition goals
 BODY_GOALS = f"{YOU}/body-goals"  # goal weight and step goal (#105)
 GYM_GOAL = f"{YOU}/gym-goal"  # gym days a week
 PEOPLE = f"{YOU}/people"  # the owner adds and removes people (#109)
-INVITE = f"{PREFIX}/invite"  # an invite link: pick your password (#109)
+PASSWORD_PAGE = f"{YOU}/password"  # change your own password (#145)
 SHORTCUT_LINK = "health_shortcut_url"  # app_settings key: the shared Send to Chomp Shortcut
 SHORTCUT_LINK_RE = re.compile(r"https://www\.icloud\.com/shortcuts/[0-9a-f]{32}/?")
 HEVY_KEY_RE = re.compile(r"[A-Za-z0-9_-]{8,100}")
@@ -262,14 +263,40 @@ class Sessions:
 
     def user(self, token: str) -> int | None:
         """The user a session cookie belongs to, or None if it is unknown or expired."""
+        found = self.use(token)
+        return found[0] if found else None
+
+    def use(self, token: str) -> tuple[int, bool] | None:
+        """The user a session cookie belongs to, and whether its year was just started again
+        (at most daily: then the cookie should be sent again too), or None if it is unknown
+        or expired. Sessions slide (#145): only a year without using the dashboard signs out."""
         if not token:
             return None
+        now = int(time.time())
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT user_id FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
-                (_hash(token), int(time.time())),
+                "SELECT user_id, expires_at FROM web_sessions"
+                " WHERE token_hash = ? AND expires_at > ?",
+                (_hash(token), now),
             ).fetchone()
-        return row["user_id"] if row else None
+            if row is None:
+                return None
+            if row["expires_at"] > now + SESSION_TTL_S - SESSION_RENEW_S:
+                return row["user_id"], False
+            with db.transaction(conn):
+                conn.execute(
+                    "UPDATE web_sessions SET expires_at = ? WHERE token_hash = ?",
+                    (now + SESSION_TTL_S, _hash(token)),
+                )
+        return row["user_id"], True
+
+    def delete_others(self, user_id: int, keep: str) -> None:
+        """Sign someone out of every browser but this one."""
+        with self._connect() as conn, db.transaction(conn):
+            conn.execute(
+                "DELETE FROM web_sessions WHERE user_id = ? AND token_hash != ?",
+                (user_id, _hash(keep)),
+            )
 
     def delete(self, token: str) -> None:
         with self._connect() as conn, db.transaction(conn):
@@ -990,15 +1017,18 @@ def message(title: str, text: str, status: int, *, signed_in: bool = False) -> H
 LOGIN_FORM = """<div class="login"><img src="{p}/static/icon-192.png" alt="" width="72"
  height="72"><h1>Chomp</h1>{error}
 <form method="post" action="{p}/login"><input type="hidden" name="next" value="{next}">
-<label>Password<input type="password" name="password" autofocus required
+<label>Name<input name="name" value="{name}" autofocus required autocomplete="username"
+ autocapitalize="none" maxlength="100"></label>
+<label>Password<input type="password" name="password" required
  autocomplete="current-password"></label>
 <button type="submit">Sign in</button></form>
-<p class="muted">Your own Chomp password, the one you use to connect Claude.</p></div>"""
+<p class="muted">The same name and password you use to connect Claude. You stay signed in on
+this device.</p></div>"""
 
 
-def login_page(next_url: str, error: str = "", status: int = 200) -> HTMLResponse:
+def login_page(next_url: str, error: str = "", status: int = 200, name: str = "") -> HTMLResponse:
     err = f'<p class="error">{e(error)}</p>' if error else ""
-    body = LOGIN_FORM.format(p=PREFIX, next=e(next_url), error=err)
+    body = LOGIN_FORM.format(p=PREFIX, next=e(next_url), error=err, name=e(name))
     return render("Sign in", body, status=status)
 
 
@@ -2886,7 +2916,11 @@ def add_routes(
         if provider is None:
             return users.OWNER_ID
         if not hasattr(request.state, "user_id"):
-            request.state.user_id = sessions.user(request.cookies.get(COOKIE, ""))
+            token = request.cookies.get(COOKIE, "")
+            found = sessions.use(token)
+            request.state.user_id = found[0] if found else None
+            if found and found[1]:
+                request.state.renew_cookie = token
         return request.state.user_id
 
     def photo_src(food_id: int) -> str:
@@ -2950,19 +2984,43 @@ def add_routes(
     def go(url: str) -> RedirectResponse:
         return RedirectResponse(url, status_code=303, headers=SECURITY_HEADERS)
 
-    def start_session(url: str, user_id: int) -> RedirectResponse:
-        """Sign someone in on this browser and go to url."""
-        response = go(url)
+    def set_session_cookie(response: Response, token: str) -> None:
         response.set_cookie(
             COOKIE,
-            sessions.create(user_id),
+            token,
             max_age=SESSION_TTL_S,
             path=PREFIX,
             secure=secure,
             httponly=True,
             samesite="lax",
         )
+
+    def start_session(url: str, user_id: int) -> RedirectResponse:
+        """Sign someone in on this browser and go to url."""
+        response = go(url)
+        set_session_cookie(response, sessions.create(user_id))
         return response
+
+    def route(path: str, methods: list[str]):
+        """server.custom_route, plus sending the session cookie again when the session was
+        just renewed (#145), so the browser's copy slides along with the server's."""
+        register = server.custom_route(path, methods=methods)
+
+        def decorate(handler):
+            async def handle(request: Request) -> Response:
+                response = await handler(request)
+                token = getattr(request.state, "renew_cookie", None)
+                already = any(
+                    v.startswith(f"{COOKIE}=") for v in response.headers.getlist("set-cookie")
+                )
+                if token and not already:
+                    set_session_cookie(response, token)
+                return response
+
+            register(handle)
+            return handler
+
+        return decorate
 
     def is_owner(request: Request) -> bool:
         """The owner may add and remove people (#109). Local-only mode has no sign-in, so
@@ -3087,15 +3145,15 @@ def add_routes(
 
     # --- static files (no sign-in: the home-screen installer fetches these) ---
 
-    @server.custom_route(f"{PREFIX}/static/app.css", methods=["GET"])
+    @route(f"{PREFIX}/static/app.css", methods=["GET"])
     async def stylesheet(request: Request) -> Response:
         return Response(css, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
 
-    @server.custom_route(f"{PREFIX}/static/app.js", methods=["GET"])
+    @route(f"{PREFIX}/static/app.js", methods=["GET"])
     async def script(request: Request) -> Response:
         return Response(js, media_type="text/javascript", headers={"Cache-Control": "max-age=3600"})
 
-    @server.custom_route(PREFIX + "/static/{name}", methods=["GET"])
+    @route(PREFIX + "/static/{name}", methods=["GET"])
     async def static_file(request: Request) -> Response:
         name = request.path_params["name"]
         if name not in STATIC:
@@ -3106,13 +3164,13 @@ def add_routes(
             headers={"Cache-Control": "max-age=86400"},
         )
 
-    @server.custom_route(f"{PREFIX}/manifest.webmanifest", methods=["GET"])
+    @route(f"{PREFIX}/manifest.webmanifest", methods=["GET"])
     async def manifest(request: Request) -> Response:
         return Response(MANIFEST, media_type="application/manifest+json")
 
     # --- sign-in ---
 
-    @server.custom_route(f"{PREFIX}/login", methods=["GET", "POST"])
+    @route(f"{PREFIX}/login", methods=["GET", "POST"])
     async def login(request: Request) -> Response:
         if provider is None:
             return RedirectResponse(PREFIX, status_code=303)
@@ -3122,19 +3180,20 @@ def add_routes(
         next_url = safe_next(str(form.get("next", PREFIX)))
         if not same_origin(request):
             return login_page(next_url, "Sign in from this page.", 403)
-        locked = "Too many wrong passwords. Wait 15 minutes, then try again."
-        if provider.locked_out():
-            return login_page(next_url, locked, 429)
-        user_id = provider.check_password(str(form.get("password", "")))
+        name = str(form.get("name", ""))[:100]
+        locked = "Too many wrong passwords for that name. Wait 15 minutes, then try again."
+        if provider.locked_out(name):
+            return login_page(next_url, locked, 429, name)
+        user_id = provider.check_password(name, str(form.get("password", "")))
         if user_id is None:
-            log.warning("dashboard: wrong password")
-            if provider.locked_out():
-                return login_page(next_url, locked, 429)
-            return login_page(next_url, "Wrong password.", 401)
+            log.warning("dashboard: wrong name or password")
+            if provider.locked_out(name):
+                return login_page(next_url, locked, 429, name)
+            return login_page(next_url, "Wrong name or password.", 401, name)
         log.info("dashboard: user %d signed in", user_id)
         return start_session(next_url, user_id)
 
-    @server.custom_route(f"{PREFIX}/logout", methods=["POST"])
+    @route(f"{PREFIX}/logout", methods=["POST"])
     async def logout(request: Request) -> Response:
         if not same_origin(request):
             return message("Not allowed", "Sign out from the dashboard.", 403)
@@ -3320,7 +3379,7 @@ def add_routes(
             f'<div class="tiles">{"".join(tiles_html)}</div></section>'
         )
 
-    @server.custom_route(PREFIX, methods=["GET"])
+    @route(PREFIX, methods=["GET"])
     async def day_view(request: Request) -> Response:
         """Today (#105): the day's energy (eaten against the goal and burned), its macros,
         Your day tiles for steps, exercise, weight and training, and the meals. Tapping an
@@ -3498,7 +3557,7 @@ def add_routes(
             refresh=True,
         )
 
-    @server.custom_route(f"{PREFIX}/day-menu", methods=["GET"])
+    @route(f"{PREFIX}/day-menu", methods=["GET"])
     async def day_menu(request: Request) -> Response:
         """The … on Today's energy (#105): the day's breakdown and the goals."""
         if not signed_in(request):
@@ -3535,7 +3594,7 @@ def add_routes(
 
     # --- Day breakdown (#63) ---
 
-    @server.custom_route(f"{PREFIX}/calendar", methods=["GET"])
+    @route(f"{PREFIX}/calendar", methods=["GET"])
     async def calendar_view(request: Request) -> Response:
         """The month view. ?part=1 is just the calendar, for the sheet app.js opens on Today."""
         if not signed_in(request):
@@ -3572,7 +3631,7 @@ def add_routes(
             user=account(request),
         )
 
-    @server.custom_route(f"{PREFIX}/breakdown", methods=["GET"])
+    @route(f"{PREFIX}/breakdown", methods=["GET"])
     async def breakdown(request: Request) -> Response:
         """A day's nutrients: the macro split, calories by meal, the foods that gave the most
         of each, and the full nutrition facts. A food with no value for a nutrient counts as
@@ -3733,7 +3792,7 @@ def add_routes(
             query["q"] = q
         return f"{PREFIX}/add?{urlencode({**query, **params})}"
 
-    @server.custom_route(f"{PREFIX}/add", methods=["GET"])
+    @route(f"{PREFIX}/add", methods=["GET"])
     async def add_food(request: Request) -> Response:
         """Log food (#105): a full-height sheet from + (?part=1), else a page. A chip says
         where food goes (a new meal now, or a meal already that day); pills switch between
@@ -3983,7 +4042,7 @@ def add_routes(
             log_date=day if day != today() else None,
         )
 
-    @server.custom_route(DAY_MEALS, methods=["GET"])
+    @route(DAY_MEALS, methods=["GET"])
     async def day_meals(request: Request) -> Response:
         """A day's meals as <option>s, for an Add to menu whose Date box changed."""
         if not signed_in(request):
@@ -3998,7 +4057,7 @@ def add_routes(
         options = meal_options([(m["id"], meal_title(m)) for m in meals])
         return HTMLResponse(options, headers=SECURITY_HEADERS)
 
-    @server.custom_route(f"{PREFIX}/log", methods=["POST"])
+    @route(f"{PREFIX}/log", methods=["POST"])
     async def log_food(request: Request) -> Response:
         if (no := refused(request, "Log food")) is not None:
             return no
@@ -4057,7 +4116,7 @@ def add_routes(
         log.info("dashboard: logged food %d into meal %d", food["id"], into)
         return back_to_day(meal_day(meal), f"meal-{into}", done=undo_id)
 
-    @server.custom_route(f"{PREFIX}/log-template", methods=["POST"])
+    @route(f"{PREFIX}/log-template", methods=["POST"])
     async def log_template(request: Request) -> Response:
         if (no := refused(request, "Log meals")) is not None:
             return no
@@ -4108,7 +4167,7 @@ def add_routes(
 
     # --- Entry edits ---
 
-    @server.custom_route(PREFIX + "/entries/{entry_id:int}", methods=["GET"])
+    @route(PREFIX + "/entries/{entry_id:int}", methods=["GET"])
     async def entry_view(request: Request) -> Response:
         """An entry's edit sheet (#105): ?part=1 for app.js, else a page."""
         if not signed_in(request):
@@ -4130,7 +4189,7 @@ def add_routes(
         sheet = banner + entry_editor(entry, food, ctx, meal_time, by=by, typed=typed)
         return sheet_or_page(request, entry.name, sheet, f"{day_url(day)}#entry-{entry.id}")
 
-    @server.custom_route(PREFIX + "/meals/{meal_id:int}", methods=["GET"])
+    @route(PREFIX + "/meals/{meal_id:int}", methods=["GET"])
     async def meal_view(request: Request) -> Response:
         """A meal's … sheet (#105): add food to it, rename it or change its time, combine it
         with another meal, save it as a saved meal, or delete it (with Undo)."""
@@ -4225,7 +4284,7 @@ def add_routes(
         )
         return sheet_or_page(request, meal_title(meal), sheet, f"{day_url(day)}#meal-{meal_id}")
 
-    @server.custom_route(PREFIX + "/meals/{meal_id:int}/save", methods=["POST"])
+    @route(PREFIX + "/meals/{meal_id:int}/save", methods=["POST"])
     async def save_meal_as(request: Request) -> Response:
         """Save a logged meal's foods and amounts as a saved meal (#105)."""
         if (no := refused(request, "Save meals")) is not None:
@@ -4252,7 +4311,7 @@ def add_routes(
         log.info("dashboard: saved meal %d as template %d", meal_id, template_id)
         return go(f"{SAVED}/{template_id}?saved=1")
 
-    @server.custom_route(PREFIX + "/entries/{entry_id:int}", methods=["POST"])
+    @route(PREFIX + "/entries/{entry_id:int}", methods=["POST"])
     async def edit_entry(request: Request) -> Response:
         if (no := refused(request, "Edit entries")) is not None:
             return no
@@ -4295,7 +4354,7 @@ def add_routes(
         log.info("dashboard: updated entry %d", entry_id)
         return back_to_day(day, anchor, done=undo_id)
 
-    @server.custom_route(PREFIX + "/entries/{entry_id:int}/delete", methods=["POST"])
+    @route(PREFIX + "/entries/{entry_id:int}/delete", methods=["POST"])
     async def remove_entry(request: Request) -> Response:
         if (no := refused(request, "Delete entries")) is not None:
             return no
@@ -4314,7 +4373,7 @@ def add_routes(
         anchor = "" if meal_gone else f"meal-{entry.meal_id}"
         return back_to_day(day, anchor, done=undo_id)
 
-    @server.custom_route(PREFIX + "/entries/{entry_id:int}/move", methods=["POST"])
+    @route(PREFIX + "/entries/{entry_id:int}/move", methods=["POST"])
     async def move_entry(request: Request) -> Response:
         if (no := refused(request, "Move entries")) is not None:
             return no
@@ -4352,7 +4411,7 @@ def add_routes(
 
     # --- Meal edits ---
 
-    @server.custom_route(PREFIX + "/meals/{meal_id:int}", methods=["POST"])
+    @route(PREFIX + "/meals/{meal_id:int}", methods=["POST"])
     async def edit_meal(request: Request) -> Response:
         if (no := refused(request, "Edit meals")) is not None:
             return no
@@ -4377,7 +4436,7 @@ def add_routes(
         log.info("dashboard: updated meal %d", meal_id)
         return back_to_day(meal_day(after), f"meal-{meal_id}", done=undo_id)
 
-    @server.custom_route(PREFIX + "/meals/{meal_id:int}/merge", methods=["POST"])
+    @route(PREFIX + "/meals/{meal_id:int}/merge", methods=["POST"])
     async def merge_meal(request: Request) -> Response:
         if (no := refused(request, "Combine meals")) is not None:
             return no
@@ -4401,7 +4460,7 @@ def add_routes(
         log.info("dashboard: merged meal %d into %d", meal_id, target["id"])
         return back_to_day(meal_day(target), f"meal-{target['id']}", done=undo_id)
 
-    @server.custom_route(PREFIX + "/meals/{meal_id:int}/delete", methods=["POST"])
+    @route(PREFIX + "/meals/{meal_id:int}/delete", methods=["POST"])
     async def remove_meal(request: Request) -> Response:
         if (no := refused(request, "Delete meals")) is not None:
             return no
@@ -4421,7 +4480,7 @@ def add_routes(
 
     # --- Goals ---
 
-    @server.custom_route(f"{PREFIX}/targets", methods=["GET", "POST"])
+    @route(f"{PREFIX}/targets", methods=["GET", "POST"])
     async def goals(request: Request) -> Response:
         if request.method == "GET":
             if not signed_in(request):
@@ -4474,7 +4533,7 @@ def add_routes(
 
     # --- Undo ---
 
-    @server.custom_route(PREFIX + "/undo/{undo_id:int}", methods=["POST"])
+    @route(PREFIX + "/undo/{undo_id:int}", methods=["POST"])
     async def undo(request: Request) -> Response:
         if (no := refused(request, "Undo")) is not None:
             return no
@@ -4678,7 +4737,7 @@ def add_routes(
             out.append('<p class="muted small center">Set FDC_API_KEY to search USDA here too.</p>')
         return "".join(out)
 
-    @server.custom_route(f"{PREFIX}/foods/new", methods=["GET", "POST"])
+    @route(f"{PREFIX}/foods/new", methods=["GET", "POST"])
     async def new_food(request: Request) -> Response:
         if request.method == "POST":
             return await save_new_food(request)
@@ -4772,7 +4831,7 @@ def add_routes(
         head = f'<p class="muted small">{e(FOUND_IN[hit.found_in])} · {status}</p>'
         return new_food_page(request, f'<section class="card">{head}{food_form(form)}</section>')
 
-    @server.custom_route(f"{PREFIX}/foods/found", methods=["POST"])
+    @route(f"{PREFIX}/foods/found", methods=["POST"])
     async def add_found_food(request: Request) -> Response:
         """A New food search result was tapped (#88): add it to Foods and open its page.
         Picking a USDA food confirms it; Open Food Facts data is crowd-sourced, so that
@@ -4794,7 +4853,7 @@ def add_routes(
         log.info("dashboard: food %d added from search", row["id"])
         return go(with_params(food_url(row["id"], back), found=row["name"][:FOOD_NAME_MAX]))
 
-    @server.custom_route(f"{PREFIX}/foods/label", methods=["POST"])
+    @route(f"{PREFIX}/foods/label", methods=["POST"])
     async def read_label(request: Request) -> Response:
         if (no := refused(request, "Read labels")) is not None:
             return no
@@ -4992,7 +5051,7 @@ def add_routes(
         log.info("dashboard: edited food %d (confirmed=%s)", food_id, f.verified)
         return go(with_params(back, done=undo_id))
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/edit", methods=["GET"])
+    @route(PREFIX + "/foods/{food_id:int}/edit", methods=["GET"])
     async def edit_food(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -5039,7 +5098,7 @@ def add_routes(
             out += toast(f"<span>{pic}</span>", "status")
         return out
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}", methods=["GET"])
+    @route(PREFIX + "/foods/{food_id:int}", methods=["GET"])
     async def food_page(request: Request) -> Response:
         """One food (#72, #105): its photo edge to edge (or a tile to add one), name, brand
         and whether it's confirmed; per serving / per 100 g switching the calorie and macro
@@ -5145,7 +5204,7 @@ def add_routes(
             user=account(request),
         )
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/menu", methods=["GET"])
+    @route(PREFIX + "/foods/{food_id:int}/menu", methods=["GET"])
     async def food_menu(request: Request) -> Response:
         """A food's … (#105), from its row on Foods or its page: Log it, Edit, Rename, its
         photo, Confirm (or Mark unconfirmed) and Delete. ?back= is where a change returns
@@ -5257,7 +5316,7 @@ def add_routes(
         )
         return sheet_or_page(request, name, sheet, back, "foods")
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/log", methods=["GET"])
+    @route(PREFIX + "/foods/{food_id:int}/log", methods=["GET"])
     async def food_log(request: Request) -> Response:
         """Log it (#105), from a food's or recipe's page or its … menu: the amount (servings
         when it has a serving size), a live preview, and a new meal now or a meal already
@@ -5296,7 +5355,7 @@ def add_routes(
         sheet = f'<h2 id="food-log-title">Log {e(food["name"])}</h2>{form}'
         return sheet_or_page(request, f"Log {food['name']}", sheet, back, "foods")
 
-    @server.custom_route(f"{PREFIX}/foods/sort", methods=["GET"])
+    @route(f"{PREFIX}/foods/sort", methods=["GET"])
     async def foods_sort(request: Request) -> Response:
         """The Foods sort sheet (#105): what to sort by, which way, and whether values show
         per serving or per 100 g. Each pick reloads the list (and is remembered)."""
@@ -5331,7 +5390,7 @@ def add_routes(
 
     # --- Food names ---
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/rename", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/rename", methods=["POST"])
     async def rename_food(request: Request) -> Response:
         if (no := refused(request, "Rename foods")) is not None:
             return no
@@ -5356,7 +5415,7 @@ def add_routes(
         log.info("dashboard: renamed food %d", food_id)
         return go(with_params(back, done=undo_id))
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/confirm", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/confirm", methods=["POST"])
     async def confirm_food(request: Request) -> Response:
         """Confirm a food by hand (restaurant, home cooked, anything the person vouches
         for), or mark it unconfirmed again."""
@@ -5374,7 +5433,7 @@ def add_routes(
         log.info("dashboard: food %d confirmed=%s", food_id, confirmed)
         return go(with_params(back, checked=row["name"][:FOOD_NAME_MAX], ok=int(confirmed)))
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/delete", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/delete", methods=["POST"])
     async def delete_food(request: Request) -> Response:
         if (no := refused(request, "Delete foods")) is not None:
             return no
@@ -5391,7 +5450,7 @@ def add_routes(
 
     # --- Photos (#74) ---
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/photo", methods=["GET", "POST"])
+    @route(PREFIX + "/foods/{food_id:int}/photo", methods=["GET", "POST"])
     async def food_photo(request: Request) -> Response:
         """GET: the food's photo. POST: a new one from the person (multipart `photo`),
         replacing any it had; label photos never come here."""
@@ -5434,7 +5493,7 @@ def add_routes(
         log.info("dashboard: photo saved for food %d", food_id)
         return go(with_params(back, pic="saved"))
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/photo/delete", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/photo/delete", methods=["POST"])
     async def remove_photo(request: Request) -> Response:
         if (no := refused(request, "Remove photos")) is not None:
             return no
@@ -5447,7 +5506,7 @@ def add_routes(
 
     # --- Portions (#75) ---
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/portions", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/portions", methods=["POST"])
     async def save_portion(request: Request) -> Response:
         """Add a portion, or change one (`old` names it) from the food's details. A weight
         typed here is exact, so it clears an estimate."""
@@ -5474,7 +5533,7 @@ def add_routes(
         said = f"Saved 1 {row['name']} = {num(row['grams'], 1)} g."
         return go(with_params(back, "portions", portion=said))
 
-    @server.custom_route(PREFIX + "/foods/{food_id:int}/portions/delete", methods=["POST"])
+    @route(PREFIX + "/foods/{food_id:int}/portions/delete", methods=["POST"])
     async def delete_portion(request: Request) -> Response:
         if (no := refused(request, "Change portions")) is not None:
             return no
@@ -5504,7 +5563,7 @@ def add_routes(
             status=status,
         )
 
-    @server.custom_route(f"{PREFIX}/recipes", methods=["GET"])
+    @route(f"{PREFIX}/recipes", methods=["GET"])
     async def recipes_list(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -5557,7 +5616,7 @@ def add_routes(
             f'<button class="danger" type="submit">Yes, delete {e(what)}</button></form></details>'
         )
 
-    @server.custom_route(PREFIX + "/recipes/{recipe_id:int}", methods=["GET"])
+    @route(PREFIX + "/recipes/{recipe_id:int}", methods=["GET"])
     async def recipe_view(request: Request) -> Response:
         """One recipe (#82, #105), on the same template as a food: per serving / whole
         recipe switching the calorie and macro tiles, its ingredients as a list (each opens
@@ -5618,7 +5677,7 @@ def add_routes(
         ]
         return recipe_page(recipe.name, "".join(parts), request)
 
-    @server.custom_route(PREFIX + "/recipes/{recipe_id:int}/menu", methods=["GET"])
+    @route(PREFIX + "/recipes/{recipe_id:int}/menu", methods=["GET"])
     async def recipe_menu(request: Request) -> Response:
         """A recipe's … (#105): Log it, Edit and Delete."""
         if not signed_in(request):
@@ -5753,7 +5812,7 @@ def add_routes(
             q=str(form.get("q", "")).strip()[:100],
         )
 
-    @server.custom_route(f"{PREFIX}/recipes/new", methods=["GET"])
+    @route(f"{PREFIX}/recipes/new", methods=["GET"])
     async def recipe_new(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -5761,7 +5820,7 @@ def add_routes(
             body = recipe_editor(conn, RecipeDraft())
         return recipe_page("New recipe", body, request)
 
-    @server.custom_route(PREFIX + "/recipes/{recipe_id:int}/edit", methods=["GET"])
+    @route(PREFIX + "/recipes/{recipe_id:int}/edit", methods=["GET"])
     async def recipe_edit(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -5780,7 +5839,7 @@ def add_routes(
             body = recipe_editor(conn, draft)
         return recipe_page("Edit recipe", body, request)
 
-    @server.custom_route(f"{PREFIX}/recipes/draft", methods=["POST"])
+    @route(f"{PREFIX}/recipes/draft", methods=["POST"])
     async def recipe_draft(request: Request) -> Response:
         """The editor again after searching for, adding or removing an ingredient. The
         script swaps the new form in place; without it this is a fresh page."""
@@ -5815,7 +5874,7 @@ def add_routes(
             return False
         return True
 
-    @server.custom_route(f"{PREFIX}/recipes/save", methods=["POST"])
+    @route(f"{PREFIX}/recipes/save", methods=["POST"])
     async def recipe_save(request: Request) -> Response:
         if (no := refused(request, "Save recipes")) is not None:
             return no
@@ -5864,7 +5923,7 @@ def add_routes(
         log.info("dashboard: saved recipe %d", recipe.id)
         return go(f"{recipe_url(recipe.id)}?saved=1")
 
-    @server.custom_route(PREFIX + "/recipes/{recipe_id:int}/delete", methods=["POST"])
+    @route(PREFIX + "/recipes/{recipe_id:int}/delete", methods=["POST"])
     async def recipe_delete(request: Request) -> Response:
         if (no := refused(request, "Delete recipes")) is not None:
             return no
@@ -5888,7 +5947,7 @@ def add_routes(
             status=status,
         )
 
-    @server.custom_route(SAVED, methods=["GET"])
+    @route(SAVED, methods=["GET"])
     async def saved_meals(request: Request) -> Response:
         """The Meals side of Foods: saved meals, searched by name, and + New saved meal."""
         if not signed_in(request):
@@ -5936,7 +5995,7 @@ def add_routes(
             )
         return foods_page("Saved meals", "".join(parts), request)
 
-    @server.custom_route(SAVED + "/{template_id:int}", methods=["GET"])
+    @route(SAVED + "/{template_id:int}", methods=["GET"])
     async def saved_meal_view(request: Request) -> Response:
         """One saved meal (#60, #105), on the same template as a food: its total calories
         and macros as tiles, its foods as a list (each opens its food), Log it at the
@@ -5986,7 +6045,7 @@ def add_routes(
         ]
         return foods_page(name, "".join(parts), request)
 
-    @server.custom_route(SAVED + "/{template_id:int}/menu", methods=["GET"])
+    @route(SAVED + "/{template_id:int}/menu", methods=["GET"])
     async def saved_meal_menu(request: Request) -> Response:
         """A saved meal's … (#105): Log it, Edit and Delete."""
         if not signed_in(request):
@@ -6026,7 +6085,7 @@ def add_routes(
             request, name, sub, rows, came_from(request, url), "saved-meal-menu-title"
         )
 
-    @server.custom_route(SAVED + "/{template_id:int}/log", methods=["GET"])
+    @route(SAVED + "/{template_id:int}/log", methods=["GET"])
     async def saved_meal_log(request: Request) -> Response:
         """Log a saved meal (#105): a new meal at a time and date, or into a meal already
         logged that day."""
@@ -6196,7 +6255,7 @@ def add_routes(
             live.append(item)
         draft.items = live
 
-    @server.custom_route(SAVED + "/new", methods=["GET"])
+    @route(SAVED + "/new", methods=["GET"])
     async def saved_meal_new(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -6204,7 +6263,7 @@ def add_routes(
             body = template_editor(conn, TemplateDraft())
         return foods_page("New saved meal", body, request)
 
-    @server.custom_route(SAVED + "/{template_id:int}/edit", methods=["GET"])
+    @route(SAVED + "/{template_id:int}/edit", methods=["GET"])
     async def saved_meal_edit(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -6231,7 +6290,7 @@ def add_routes(
             body = template_editor(conn, draft)
         return foods_page("Edit saved meal", body, request)
 
-    @server.custom_route(SAVED + "/draft", methods=["POST"])
+    @route(SAVED + "/draft", methods=["POST"])
     async def saved_meal_draft(request: Request) -> Response:
         """The editor again after searching for, adding or removing a food. The script
         swaps the new form in place; without it this is a fresh page."""
@@ -6262,7 +6321,7 @@ def add_routes(
         title = "Edit saved meal" if draft.template_id else "New saved meal"
         return foods_page(title, body, request)
 
-    @server.custom_route(SAVED + "/save", methods=["POST"])
+    @route(SAVED + "/save", methods=["POST"])
     async def saved_meal_save(request: Request) -> Response:
         if (no := refused(request, "Save meals")) is not None:
             return no
@@ -6312,7 +6371,7 @@ def add_routes(
         log.info("dashboard: saved meal template %d", template_id)
         return go(f"{SAVED}/{template_id}?saved=1")
 
-    @server.custom_route(SAVED + "/{template_id:int}/delete", methods=["POST"])
+    @route(SAVED + "/{template_id:int}/delete", methods=["POST"])
     async def saved_meal_delete(request: Request) -> Response:
         if (no := refused(request, "Delete saved meals")) is not None:
             return no
@@ -6326,7 +6385,7 @@ def add_routes(
 
     # --- Workouts (#94) ---
 
-    @server.custom_route(ACTIVITY + "/import", methods=["POST"])
+    @route(ACTIVITY + "/import", methods=["POST"])
     async def activity_import(request: Request) -> Response:
         """Apple Health's export.zip from the Activity page: past weigh-ins, and whole days
         of activity the phone hasn't sent."""
@@ -6364,7 +6423,7 @@ def add_routes(
         )
         return go(f"{INTEGRATIONS}?health={done}#health")
 
-    @server.custom_route(WORKOUTS + "/import", methods=["POST"])
+    @route(WORKOUTS + "/import", methods=["POST"])
     async def workouts_import(request: Request) -> Response:
         if (no := refused(request, "Import workouts")) is not None:
             return no
@@ -6393,7 +6452,7 @@ def add_routes(
         done = f"{counts.added}-{counts.updated}-{counts.unchanged}-{parsed.incomplete}"
         return go(f"{INTEGRATIONS}?hevy={done}#hevy")
 
-    @server.custom_route(WORKOUTS + "/sync", methods=["POST"])
+    @route(WORKOUTS + "/sync", methods=["POST"])
     async def workouts_sync(request: Request) -> Response:
         """Sync now (#113): one Hevy sync run, then back to Integrations with the result."""
         if (no := refused(request, "Sync with Hevy")) is not None:
@@ -6407,7 +6466,7 @@ def add_routes(
         done = f"{result.added}-{result.updated}-{result.deleted}"
         return go(f"{INTEGRATIONS}?hevysync={done}#hevy")
 
-    @server.custom_route(WORKOUTS + "/{workout_id:int}", methods=["GET"])
+    @route(WORKOUTS + "/{workout_id:int}", methods=["GET"])
     async def workout_view(request: Request) -> Response:
         """One workout (#105): title, when, how long and volume under it, notes, then each
         exercise's sets with PR badges and how it went last time; … holds Delete."""
@@ -6452,7 +6511,7 @@ def add_routes(
         ]
         return progress_page(request, row["title"], "".join(parts), "train")
 
-    @server.custom_route(WORKOUTS + "/{workout_id:int}/menu", methods=["GET"])
+    @route(WORKOUTS + "/{workout_id:int}/menu", methods=["GET"])
     async def workout_menu(request: Request) -> Response:
         """A workout's … (#105): its day on Today, and Delete."""
         if not signed_in(request):
@@ -6476,7 +6535,7 @@ def add_routes(
             request, row["title"], "Workout", rows, url, "workout-menu-title", "progress"
         )
 
-    @server.custom_route(WORKOUTS + "/{workout_id:int}/delete", methods=["POST"])
+    @route(WORKOUTS + "/{workout_id:int}/delete", methods=["POST"])
     async def workout_delete(request: Request) -> Response:
         if (no := refused(request, "Delete workouts")) is not None:
             return no
@@ -6490,7 +6549,7 @@ def add_routes(
 
     # --- Weight (#94) ---
 
-    @server.custom_route(WEIGHT, methods=["GET", "POST"])
+    @route(WEIGHT, methods=["GET", "POST"])
     async def weight_moved(request: Request) -> Response:
         """Weigh-ins are still added here; the page moved to Progress (#105)."""
         if request.method == "POST":
@@ -6539,7 +6598,7 @@ def add_routes(
             raise ValueError("weight")
         return when, logic.to_kg(lb, "lb")
 
-    @server.custom_route(WEIGHT + "/new", methods=["GET"])
+    @route(WEIGHT + "/new", methods=["GET"])
     async def weight_new(request: Request) -> Response:
         """The weigh-in sheet (#105), from the + sheet, Weight's + or Today's weight tile:
         the last weight to start from, now as the time."""
@@ -6573,7 +6632,7 @@ def add_routes(
         log.info("dashboard: added weigh-in %d", row["id"])
         return weighed(back, "added")
 
-    @server.custom_route(WEIGHT + "/{weight_id:int}", methods=["GET", "POST"])
+    @route(WEIGHT + "/{weight_id:int}", methods=["GET", "POST"])
     async def weight_edit(request: Request) -> Response:
         """A weigh-in's sheet (#105): change its weight or time, or delete it. A reading from
         Apple Health stays as changed here when the phone sends it again."""
@@ -6632,7 +6691,7 @@ def add_routes(
         )
         return sheet_or_page(request, "Weigh-in", sheet, back, "progress")
 
-    @server.custom_route(WEIGHT + "/{weight_id:int}/delete", methods=["POST"])
+    @route(WEIGHT + "/{weight_id:int}/delete", methods=["POST"])
     async def weight_delete(request: Request) -> Response:
         if (no := refused(request, "Delete weigh-ins")) is not None:
             return no
@@ -6774,7 +6833,7 @@ def add_routes(
             MAIN_COL,
         ]
 
-    @server.custom_route(PROGRESS, methods=["GET"])
+    @route(PROGRESS, methods=["GET"])
     async def progress(request: Request) -> Response:
         """Progress overview (#105): one range for five cards, each with how it moved since
         the period before and a way into its screen. Energy balance ties food to activity."""
@@ -7026,7 +7085,7 @@ def add_routes(
         end = inside[-1] if inside else trend[-1]
         return end[1] - start[1], logic.weekly_rate([start, end])
 
-    @server.custom_route(NUTRITION_PAGE, methods=["GET"])
+    @route(NUTRITION_PAGE, methods=["GET"])
     async def history(request: Request) -> Response:
         """Nutrition trends (was History): averages against the goals and the period before,
         calories and protein per day (per week or month over long ranges) with goal lines
@@ -7239,7 +7298,7 @@ def add_routes(
         )
         return progress_page(request, "Nutrition", "".join(parts))
 
-    @server.custom_route(WEIGHT_PAGE, methods=["GET", "POST"])
+    @route(WEIGHT_PAGE, methods=["GET", "POST"])
     async def weight_view(request: Request) -> Response:
         """Body weight in lb: the trend weight (smoothed over about 10 days) as the hero,
         how it moved over the range and a week, every reading under the trend line with the
@@ -7409,7 +7468,7 @@ def add_routes(
 
         return progress_page(request, "Weight", "".join(parts), "weight")
 
-    @server.custom_route(ACTIVITY_PAGE, methods=["GET"])
+    @route(ACTIVITY_PAGE, methods=["GET"])
     async def activity_view(request: Request) -> Response:
         """Activity from Apple Health. Today (the default): today's numbers, 0 until the
         phone sends some. A longer range: one metric at a time (steps, energy, exercise,
@@ -7595,7 +7654,7 @@ def add_routes(
             tile(miles, "Miles", tone="steps"),
         )
 
-    @server.custom_route(ACTIVITY_PAGE + "/day", methods=["GET"])
+    @route(ACTIVITY_PAGE + "/day", methods=["GET"])
     async def activity_day(request: Request) -> Response:
         """One day's activity, all its numbers: a sheet over Activity (?part=1), else a page."""
         if not signed_in(request):
@@ -7641,7 +7700,7 @@ def add_routes(
             "steps",
         )
 
-    @server.custom_route(TRAINING_PAGE, methods=["GET"])
+    @route(TRAINING_PAGE, methods=["GET"])
     async def workouts_view(request: Request) -> Response:
         """Training (was Workouts): workouts, volume, length and sessions a week against the
         period before; weekly volume with the previous period as ghosts; a heat strip of
@@ -7842,7 +7901,7 @@ def add_routes(
             title, body, "you", signed_in=provider is not None, user=account(request), hue="you"
         )
 
-    @server.custom_route(YOU, methods=["GET"])
+    @route(YOU, methods=["GET"])
     async def you(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -7894,9 +7953,9 @@ def add_routes(
             f'<div class="item"><span class="badge-icon tone-muted">{icon("circle-user")}</span>'
             f'<span class="grow">{e(name or "Signed in")}</span></div>'
             + (
-                item(PEOPLE, "users", "train", "People", "Add someone and send them an invite link")
+                item(PEOPLE, "users", "train", "People", "Add someone, or set their password")
                 if is_owner(request)
-                else ""
+                else item(PASSWORD_PAGE, "pencil", "train", "Password", "Change your password")
             )
             + f'<form method="post" action="{PREFIX}/logout"><button class="item danger"'
             f' type="submit"><span class="badge-icon tone-muted">{icon("log-out")}</span>'
@@ -7969,7 +8028,7 @@ def add_routes(
         )
         return you_page(request, "You", body)
 
-    @server.custom_route(YOU + "/export.{kind:str}", methods=["GET"])
+    @route(YOU + "/export.{kind:str}", methods=["GET"])
     async def export_file(request: Request) -> Response:
         """You > Data (#105): the log as a download, the same files as `chomp export`. CSV is
         one row per logged food; JSON is everything."""
@@ -7992,7 +8051,7 @@ def add_routes(
             headers={**SECURITY_HEADERS, "Content-Disposition": f'attachment; filename="{name}"'},
         )
 
-    @server.custom_route(SHORTCUTS, methods=["GET"])
+    @route(SHORTCUTS, methods=["GET"])
     async def shortcuts(request: Request) -> Response:
         """The keyboard shortcuts (#105), from You or by pressing ? anywhere."""
         if not signed_in(request):
@@ -8010,7 +8069,7 @@ def add_routes(
         )
         return sheet_or_page(request, "Keyboard shortcuts", sheet, YOU, "you")
 
-    @server.custom_route(BODY_GOALS, methods=["GET", "POST"])
+    @route(BODY_GOALS, methods=["GET", "POST"])
     async def body_goals(request: Request) -> Response:
         """Goal weight and daily step goal (#105), both optional: the dashed lines on Weight
         and Activity. A blank box clears that goal."""
@@ -8072,7 +8131,7 @@ def add_routes(
             hue="you",
         )
 
-    @server.custom_route(GYM_GOAL, methods=["GET", "POST"])
+    @route(GYM_GOAL, methods=["GET", "POST"])
     async def gym_goal(request: Request) -> Response:
         """The weekly gym-day goal, 1 to 7 days, tracked on Training and Today. A blank box
         clears it."""
@@ -8123,7 +8182,7 @@ def add_routes(
             hue="you",
         )
 
-    # --- People (#109): the owner adds someone and gives them an invite link ---
+    # --- People (#109, #145): the owner adds someone with a name and a starter password ---
 
     def owner_refused(request: Request, post: bool = False) -> Response | None:
         """People is the owner's: anyone else gets Not found, as if it weren't there."""
@@ -8135,24 +8194,18 @@ def add_routes(
             return message("Not allowed", "Change people from the dashboard.", 403)
         return None
 
-    def invite_until(expires: int) -> str:
-        day = datetime.fromtimestamp(expires, ZoneInfo(tz)).date()
-        return short_date(day, today())
-
     def person_status(row) -> str:
-        now = time.time()
         if row["id"] == users.OWNER_ID:
             return "Owner · signs in with AUTH_PASSWORD"
-        expires = row["invite_expires"]
-        open_invite = expires is not None and expires > now
-        if row["has_password"]:
-            meals = f"{num(row['meals'])} meal{'' if row['meals'] == 1 else 's'} logged"
-            if open_invite:
-                return f"{meals} · password reset link open until {invite_until(expires)}"
-            return meals
-        if open_invite:
-            return f"Invited · link open until {invite_until(expires)}"
-        return "Invite expired · make a new link"
+        if not row["has_password"]:
+            return "No password yet · set one"
+        return f"{num(row['meals'])} meal{'' if row['meals'] == 1 else 's'} logged"
+
+    def password_fields(label: str) -> str:
+        return (
+            f'<label>{label}<input type="password" name="password" required'
+            f' minlength="{users.MIN_PASSWORD_LEN}" autocomplete="new-password"></label>'
+        )
 
     def people_page(request: Request, error: str = "", typed: str = "") -> Response:
         with connect(request) as conn:
@@ -8175,9 +8228,11 @@ def add_routes(
             f"<h2>{icon('users')} Add a person</h2>{problem}"
             f'<label>Name<input name="name" maxlength="{users.NAME_MAX}" required'
             f' autocomplete="off" value="{e(typed)}"></label>'
-            '<p class="small muted">They get their own log, goals, weight, activity and'
-            " workouts; foods are shared. You get a link to send them, where they pick their"
-            " own password.</p>"
+            + password_fields("Starter password")
+            + '<p class="small muted">They get their own log, goals, weight, activity and'
+            " workouts; foods are shared. Tell them the name and password: they sign in with"
+            " them on the dashboard and when they connect Claude, and can change the password"
+            f" under You &rsaquo; Password. At least {users.MIN_PASSWORD_LEN} characters.</p>"
             '<button type="submit">Add person</button></form>'
         )
         return render(
@@ -8191,7 +8246,7 @@ def add_routes(
         )
 
     def person_page(
-        request: Request, user_id: int, link: str = "", error: str = "", status: int = 200
+        request: Request, user_id: int, error: str = "", status: int = 200, note: str = ""
     ) -> Response:
         with connect(request) as conn:
             row = users.get(conn, user_id)
@@ -8199,37 +8254,24 @@ def add_routes(
             return message("Not found", "There's no such person.", 404, signed_in=True)
         name = row["name"]
         url = f"{PEOPLE}/{user_id}"
-        shown = ""
-        if link:
-            shown = (
-                f'<section class="card stack" id="invite"><h2>Link for {e(name)}</h2>'
-                f'<input readonly id="invite-link" value="{e(link)}" aria-label="Invite link">'
-                '<button type="button" class="js-only" data-copy="invite-link">Copy</button>'
-                f'<p class="small muted">Send it to {e(name)}. It works once, for'
-                f" {users.INVITE_TTL_S // 86400} days: opening it lets them pick their password"
-                " and signs them in. It shows only now; make a new one if it gets lost.</p>"
-                "</section>"
-            )
-        if row["has_password"]:
-            again = (
-                '<p class="small muted">Forgot their password? A reset link lets them pick a'
-                " new one; the current one keeps working until the link is used.</p>"
-                '<button type="submit">Reset password</button>'
-            )
-        else:
-            again = (
-                '<p class="small muted">A new link replaces any earlier one.</p>'
-                '<button type="submit">New invite link</button>'
-            )
         problem = f'<p class="error" role="alert">{e(error)}</p>' if error else ""
+        done = toast(f"<span>{e(note)}</span>", "status") if note else ""
         body = (
             back_head(PEOPLE, "People", name, sub=e(person_status(row)))
-            + shown
+            + done
             + problem
-            + f'<form class="card stack" method="post" action="{url}/invite">{again}</form>'
+            + f'<form class="card stack" method="post" action="{url}/password">'
+            f"<h2>Set a new password</h2>"
+            f'<input type="text" name="username" value="{e(name)}" autocomplete="off" hidden>'
+            + password_fields("New password")
+            + f'<p class="small muted">Tell {e(name)} the new one. This signs them out'
+            " everywhere, the dashboard and Claude, so they sign in again with it.</p>"
+            '<button type="submit">Set password</button></form>'
             + f'<form class="card stack" method="post" action="{url}/rename">'
             f'<label>Name<input name="name" maxlength="{users.NAME_MAX}" required'
             f' autocomplete="off" value="{e(name)}"></label>'
+            '<p class="small muted">They sign in with their name, so tell them if it'
+            " changes.</p>"
             '<button type="submit">Rename</button></form>'
             + f'<form class="card stack" method="post" action="{url}/remove">'
             f"<h2>Remove {e(name)}</h2>"
@@ -8243,10 +8285,7 @@ def add_routes(
             name, body, "you", signed_in=True, user=account(request), status=status, hue="you"
         )
 
-    def invite_link(token: str) -> str:
-        return f"{settings.public_url}{INVITE}/{token}"
-
-    @server.custom_route(PEOPLE, methods=["GET", "POST"])
+    @route(PEOPLE, methods=["GET", "POST"])
     async def people(request: Request) -> Response:
         """Everyone with a log here, and Add a person (#109)."""
         if (no := owner_refused(request, request.method == "POST")) is not None:
@@ -8257,37 +8296,40 @@ def add_routes(
         typed = str(form.get("name", ""))[:100]
         try:
             with connect(request) as conn:
-                user_id = users.add_person(conn, typed)
-                token = users.new_invite(conn, user_id)
+                user_id = users.add_user(conn, typed, str(form.get("password", "")))
         except users.UserError as err:
             return people_page(request, capitalized(str(err)) + ".", typed)
         log.info("dashboard: added user %d", user_id)
-        return person_page(request, user_id, invite_link(token))
+        return person_page(request, user_id, note="Added. Tell them their name and password.")
 
-    @server.custom_route(PEOPLE + "/{user_id:int}", methods=["GET"])
+    @route(PEOPLE + "/{user_id:int}", methods=["GET"])
     async def person(request: Request) -> Response:
         if (no := owner_refused(request)) is not None:
             return no
         return person_page(request, request.path_params["user_id"])
 
-    @server.custom_route(PEOPLE + "/{user_id:int}/{action:str}", methods=["POST"])
+    @route(PEOPLE + "/{user_id:int}/{action:str}", methods=["POST"])
     async def person_action(request: Request) -> Response:
-        """A new invite (or password reset) link, a new name, or removing someone."""
+        """A new password, a new name, or removing someone."""
         if (no := owner_refused(request, post=True)) is not None:
             return no
         user_id = request.path_params["user_id"]
         action = request.path_params["action"]
         with connect(request) as conn:
             row = users.get(conn, user_id)
-        if row is None or user_id == users.OWNER_ID or action not in ("invite", "rename", "remove"):
+        if (
+            row is None
+            or user_id == users.OWNER_ID
+            or action not in ("password", "rename", "remove")
+        ):
             return message("Not found", "There's no such person.", 404, signed_in=True)
         form = await request.form()
         try:
             with connect(request) as conn:
-                if action == "invite":
-                    token = users.new_invite(conn, user_id)
-                    log.info("dashboard: new invite link for user %d", user_id)
-                    return person_page(request, user_id, invite_link(token))
+                if action == "password":
+                    users.set_password(conn, user_id, str(form.get("password", "")))
+                    log.info("dashboard: owner set a new password for user %d", user_id)
+                    return person_page(request, user_id, note="Password set.")
                 if action == "rename":
                     users.rename(conn, user_id, str(form.get("name", ""))[:100])
                     return go(f"{PEOPLE}/{user_id}")
@@ -8300,64 +8342,71 @@ def add_routes(
         except users.UserError as err:
             return person_page(request, user_id, error=capitalized(str(err)) + ".", status=400)
 
-    INVITE_FORM = (
-        '<div class="login"><img src="{p}/static/icon-192.png" alt="" width="72" height="72">'
-        "<h1>Welcome, {name}</h1>{error}"
-        '<form method="post" action="{action}">'
-        '<input type="text" name="username" value="{name}" autocomplete="username" hidden>'
-        '<label>Pick a password<input type="password" name="password" autofocus required'
-        ' minlength="{min}" autocomplete="new-password"></label>'
-        '<label>Same password again<input type="password" name="again" required'
-        ' autocomplete="new-password"></label>'
-        '<button type="submit">Save and sign in</button></form>'
-        '<p class="muted">At least {min} characters. It signs you in here, and you type it when'
-        " you connect Claude to Chomp. Keep it in a password manager.</p></div>"
-    )
+    # --- Your own password (#145) ---
 
-    @server.custom_route(INVITE + "/{token:str}", methods=["GET", "POST"])
-    async def invite(request: Request) -> Response:
-        """An invite link (#109): the person picks their own password and is signed in. The
-        link works once."""
-        if provider is None:
-            return go(PREFIX)
-        token = request.path_params["token"]
-        with closing(db.connect(settings.db_path)) as conn:
-            user_id = users.invite_user(conn, token)
-            name = users.name_of(conn, user_id) if user_id is not None else None
-        if user_id is None or name is None:
-            return message(
-                "Link expired",
-                "This invite link has expired or was already used. Ask for a new one.",
-                410,
+    @route(PASSWORD_PAGE, methods=["GET", "POST"])
+    async def own_password(request: Request) -> Response:
+        """Change your own password: type the current one and the new one twice. You stay
+        signed in here and in Claude; other browsers are signed out."""
+        if request.method == "POST" and (no := refused(request, "Change your password")):
+            return no
+        if not signed_in(request):
+            return to_login(request)
+        user_id = user_of(request)
+        error, note = "", ""
+        if user_id == users.OWNER_ID:
+            body = (
+                back_head(YOU, "You", "Password")
+                + '<section class="card"><p>Your password is <code>AUTH_PASSWORD</code> in the'
+                " server's <code>.env</code>. Change it there and restart Chomp.</p></section>"
             )
+            return you_page(request, "Password", body)
+        if request.method == "POST":
+            form = await request.form()
+            password = str(form.get("password", ""))
+            with connect(request) as conn:
+                name = users.name_of(conn, user_id) or ""
+            if provider.locked_out(name):
+                error = "Too many wrong passwords. Wait 15 minutes, then try again."
+            elif provider.check_password(name, str(form.get("current", ""))) != user_id:
+                error = "Your current password isn't right."
+            elif password != str(form.get("again", "")):
+                error = "The two new passwords didn't match."
+            else:
+                try:
+                    with connect(request) as conn:
+                        users.set_password(conn, user_id, password, sign_out=False)
+                    sessions.delete_others(user_id, request.cookies.get(COOKIE, ""))
+                    log.info("dashboard: user %d changed their password", user_id)
+                    note = "Password changed."
+                except users.UserError as err:
+                    error = capitalized(str(err)) + "."
+        problem = f'<p class="error" role="alert">{e(error)}</p>' if error else ""
+        done = toast(f"<span>{e(note)}</span>", "status") if note else ""
+        body = (
+            back_head(YOU, "You", "Password")
+            + done
+            + f'<form class="card stack" method="post" action="{PASSWORD_PAGE}">{problem}'
+            '<label>Current password<input type="password" name="current" required'
+            ' autocomplete="current-password"></label>'
+            + password_fields("New password")
+            + '<label>New password again<input type="password" name="again" required'
+            ' autocomplete="new-password"></label>'
+            f'<p class="small muted">At least {users.MIN_PASSWORD_LEN} characters. You stay'
+            " signed in here and Claude stays connected; other browsers sign out.</p>"
+            '<button type="submit">Change password</button></form>'
+        )
+        return render(
+            "Password",
+            body,
+            "you",
+            signed_in=True,
+            user=account(request),
+            status=400 if error else 200,
+            hue="you",
+        )
 
-        def page(error: str = "", status: int = 200) -> Response:
-            body = INVITE_FORM.format(
-                p=PREFIX,
-                name=e(name),
-                action=e(f"{INVITE}/{token}"),
-                min=users.MIN_PASSWORD_LEN,
-                error=f'<p class="error">{e(error)}</p>' if error else "",
-            )
-            return render("Pick a password", body, status=status)
-
-        if request.method == "GET":
-            return page()
-        if not same_origin(request):
-            return page("Pick your password from this page.", 403)
-        form = await request.form()
-        password = str(form.get("password", ""))
-        if password != str(form.get("again", "")):
-            return page("The two passwords didn't match.", 400)
-        try:
-            with closing(db.connect(settings.db_path)) as conn:
-                user_id = users.accept_invite(conn, token, password, settings.auth_password)
-        except users.UserError as err:
-            return page(capitalized(str(err)) + ".", 400)
-        log.info("dashboard: user %d set their password from an invite", user_id)
-        return start_session(PREFIX, user_id)
-
-    @server.custom_route(INTEGRATIONS, methods=["GET"])
+    @route(INTEGRATIONS, methods=["GET"])
     async def integrations(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)
@@ -8566,12 +8615,28 @@ def add_routes(
             f"{hevy_body}</section>",
         ]
         if settings.public_url:
+
+            def copyable(field_id: str, value: str, label: str) -> str:
+                return (
+                    f'<label class="small">{label}<input readonly id="{field_id}"'
+                    f' value="{e(value)}"></label><button type="button" class="js-only"'
+                    f' data-copy="{field_id}">Copy</button>'
+                )
+
+            name = account(request)
             parts.append(
-                f'<section class="card" id="claude"><h2>{icon("sparkles")} Claude</h2>'
-                '<p class="small muted">Add this address as a custom connector in Claude'
-                " (docs/setup.md, step 6) to log and look things up from a chat.</p>"
-                f'<input readonly value="{e(settings.public_url.rstrip("/"))}/mcp"'
-                ' aria-label="Connector address"></section>'
+                f'<section class="card stack" id="claude"><h2>{icon("sparkles")} Claude</h2>'
+                '<p class="small muted">Log and look things up from a chat. In Claude (web or'
+                " desktop): <b>Customize &rsaquo; Connectors &rsaquo; Add custom"
+                " connector</b>. Name it Chomp, paste the address, open <b>Advanced"
+                " settings</b> and paste the client ID and secret. Tap <b>Add</b>, then"
+                " <b>Connect</b>, and sign in with your Chomp name"
+                f"{f' (<b>{e(name)}</b>)' if name else ''} and password. It stays connected;"
+                " you only do this once.</p>"
+                + copyable("claude-url", f"{settings.public_url.rstrip('/')}/mcp", "Address")
+                + copyable("claude-id", settings.oauth_client_id, "OAuth Client ID")
+                + copyable("claude-secret", settings.oauth_client_secret, "OAuth Client Secret")
+                + "</section>"
             )
             callbacks = "".join(
                 f"<li><code>{e(url)}</code></li>"
@@ -8609,7 +8674,7 @@ def add_routes(
             )
         return you_page(request, "Integrations", "".join(parts))
 
-    @server.custom_route(INTEGRATIONS + "/ingest-token", methods=["POST"])
+    @route(INTEGRATIONS + "/ingest-token", methods=["POST"])
     async def ingest_token(request: Request) -> Response:
         """Connect iPhone (#109): a new token for the signed-in person's phone, shown once on
         Integrations. Any older token stops working."""
@@ -8620,7 +8685,7 @@ def add_routes(
         log.info("dashboard: user %d made a phone token", user_of(request))
         return integrations_page(request, token)
 
-    @server.custom_route(INTEGRATIONS + "/shortcut-link", methods=["POST"])
+    @route(INTEGRATIONS + "/shortcut-link", methods=["POST"])
     async def shortcut_link(request: Request) -> Response:
         """The owner saves (or clears) the shared Send to Chomp Shortcut's iCloud link."""
         if (no := refused(request, "Change the Shortcut link")) is not None:
@@ -8635,7 +8700,7 @@ def add_routes(
             users.set_setting(conn, SHORTCUT_LINK, url)
         return go(f"{INTEGRATIONS}#health")
 
-    @server.custom_route(INTEGRATIONS + "/hevy-key", methods=["POST"])
+    @route(INTEGRATIONS + "/hevy-key", methods=["POST"])
     async def hevy_key(request: Request) -> Response:
         """Save your Hevy API key and sync with it now, or remove it (#109). A key Hevy
         refuses isn't kept."""
@@ -8664,7 +8729,7 @@ def add_routes(
         done = f"{result.added}-{result.updated}-{result.deleted}"
         return go(f"{INTEGRATIONS}?hevysync={done}#hevy")
 
-    @server.custom_route(ACTIONS, methods=["GET"])
+    @route(ACTIONS, methods=["GET"])
     async def actions(request: Request) -> Response:
         """The + sheet (#105): log food, scan, a saved meal, a weigh-in, new food or recipe.
         ?part=1 is just the sheet for app.js; without the script it's a page of its own."""
@@ -8737,7 +8802,7 @@ def add_routes(
             "status",
         )
 
-    @server.custom_route(f"{PREFIX}/foods", methods=["GET"])
+    @route(f"{PREFIX}/foods", methods=["GET"])
     async def foods(request: Request) -> Response:
         if not signed_in(request):
             return to_login(request)

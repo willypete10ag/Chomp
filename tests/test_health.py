@@ -17,7 +17,7 @@ HER_PASSWORD = "her own long password"
 
 
 def add_her(conn) -> int:
-    return users.add_user(conn, "Sam", HER_PASSWORD, "")
+    return users.add_user(conn, "Sam", HER_PASSWORD)
 
 
 def hae(*readings, units="lb", name="weight_&_body_mass", extra=None):

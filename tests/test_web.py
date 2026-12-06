@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -51,7 +52,9 @@ def local(settings, conn):
 
 
 def sign_in(http) -> None:
-    r = http.post("/app/login", data={"password": PASSWORD, "next": "/app"}, headers=ORIGIN)
+    r = http.post(
+        "/app/login", data={"name": "owner", "password": PASSWORD, "next": "/app"}, headers=ORIGIN
+    )
     assert r.status_code == 303
 
 
@@ -87,9 +90,11 @@ def test_pages_redirect_to_sign_in(http):
 
 def test_sign_in_sets_a_hashed_session_cookie(http, conn):
     r = http.get("/app/login")
-    assert r.status_code == 200 and 'name="password"' in r.text
+    assert r.status_code == 200 and 'name="password"' in r.text and 'name="name"' in r.text
     r = http.post(
-        "/app/login", data={"password": PASSWORD, "next": "/app/history?days=30"}, headers=ORIGIN
+        "/app/login",
+        data={"name": "owner", "password": PASSWORD, "next": "/app/history?days=30"},
+        headers=ORIGIN,
     )
     assert r.status_code == 303
     assert r.headers["location"] == "/app/history?days=30"
@@ -102,27 +107,63 @@ def test_sign_in_sets_a_hashed_session_cookie(http, conn):
     assert http.get("/app").status_code == 200
 
 
-def test_wrong_password_and_shared_lockout(http):
+def test_wrong_password_locks_out_that_name_only(http, conn):
+    from chomp import users
+
+    users.add_user(conn, "Sam", "her own long password")
+    wrong = {"name": "Owner", "password": "nope"}
     for _ in range(auth.MAX_FAILURES - 1):
-        r = http.post("/app/login", data={"password": "nope"}, headers=ORIGIN)
-        assert r.status_code == 401 and "Wrong password" in r.text
-    r = http.post("/app/login", data={"password": "nope"}, headers=ORIGIN)
+        r = http.post("/app/login", data=wrong, headers=ORIGIN)
+        assert r.status_code == 401 and "Wrong name or password" in r.text
+        assert 'value="Owner"' in r.text  # the name stays typed
+    r = http.post("/app/login", data=wrong, headers=ORIGIN)
     assert r.status_code == 429
-    # Locked out even with the right password, like the connector's consent page.
-    r = http.post("/app/login", data={"password": PASSWORD}, headers=ORIGIN)
+    # Locked out even with the right password, like the connector's consent page...
+    r = http.post("/app/login", data={"name": "owner", "password": PASSWORD}, headers=ORIGIN)
     assert r.status_code == 429
     assert web.COOKIE not in http.cookies
+    # ...but someone else can still sign in.
+    r = http.post(
+        "/app/login", data={"name": "Sam", "password": "her own long password"}, headers=ORIGIN
+    )
+    assert r.status_code == 303
+
+
+def test_sessions_last_a_year_and_slide_with_use(http, conn, monkeypatch):
+    sign_in(http)
+    token = http.cookies[web.COOKIE]
+    (expires,) = conn.execute("SELECT expires_at FROM web_sessions").fetchone()
+    assert expires > time.time() + 364 * 86400
+    # Used again the same day: nothing changes, no new cookie
+    r = http.get("/app/you")
+    assert r.status_code == 200 and "set-cookie" not in r.headers
+    # Three hundred days later the session is renewed, and the cookie sent again
+    later = time.time() + 300 * 86400
+    monkeypatch.setattr(web.time, "time", lambda: later)
+    r = http.get("/app/you")
+    assert r.status_code == 200
+    assert f"{web.COOKIE}={token}" in r.headers["set-cookie"]
+    assert "Max-Age=31536000" in r.headers["set-cookie"]
+    (renewed,) = conn.execute("SELECT expires_at FROM web_sessions").fetchone()
+    assert renewed > later + 364 * 86400
+    # Unused for over a year: signed out
+    monkeypatch.setattr(web.time, "time", lambda: renewed + 1)
+    assert http.get("/app/you").status_code == 303
 
 
 def test_cross_site_posts_are_refused(http):
-    r = http.post("/app/login", data={"password": PASSWORD})
+    r = http.post("/app/login", data={"name": "owner", "password": PASSWORD})
     assert r.status_code == 403
     r = http.post(
-        "/app/login", data={"password": PASSWORD}, headers={"Origin": "https://evil.example"}
+        "/app/login",
+        data={"name": "owner", "password": PASSWORD},
+        headers={"Origin": "https://evil.example"},
     )
     assert r.status_code == 403
     r = http.post(
-        "/app/login", data={"password": PASSWORD}, headers={"Referer": f"{PUBLIC}/app/login"}
+        "/app/login",
+        data={"name": "owner", "password": PASSWORD},
+        headers={"Referer": f"{PUBLIC}/app/login"},
     )
     assert r.status_code == 303
 

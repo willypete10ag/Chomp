@@ -1,5 +1,5 @@
-"""Adding a second person without the command line (#109): People and invite links, Connect
-iPhone, and each person's own Hevy key."""
+"""Adding a second person without the command line (#109, #145): People with a name and a
+starter password, changing your own password, Connect iPhone, and each person's own Hevy key."""
 
 from __future__ import annotations
 
@@ -30,88 +30,99 @@ def owner(public_settings):
         yield http
 
 
-def invite_from(page: str) -> str:
-    """The path of the invite link a page shows."""
-    m = re.search(r'id="invite-link" value="https://[^/"]+(/app/invite/[^"]+)"', page)
-    assert m, "no invite link on the page"
-    return m.group(1)
-
-
-def add_sam(owner) -> tuple[int, str]:
-    r = owner.post("/app/you/people", data={"name": " Sam "}, headers=ORIGIN)
+def add_sam(owner, password: str = HER_PASSWORD) -> int:
+    r = owner.post("/app/you/people", data={"name": " Sam ", "password": password}, headers=ORIGIN)
     assert r.status_code == 200, r.text
-    return int(re.search(r'action="/app/you/people/(\d+)/invite"', r.text).group(1)), invite_from(
-        r.text
+    assert "Tell them their name and password" in r.text
+    return int(re.search(r'action="/app/you/people/(\d+)/password"', r.text).group(1))
+
+
+def her_sign_in(http, password: str = HER_PASSWORD, name: str = "sam"):
+    return http.post(
+        "/app/login", data={"name": name, "password": password, "next": "/app"}, headers=ORIGIN
     )
 
 
-def accept(http, path: str, password: str = HER_PASSWORD, again: str | None = None):
-    return http.post(path, data={"password": password, "again": again or password}, headers=ORIGIN)
-
-
-def test_owner_adds_someone_who_picks_their_own_password(public_settings, owner, conn):
+def test_owner_adds_someone_with_a_name_and_starter_password(public_settings, owner, conn):
     assert 'href="/app/you/people"' in owner.get("/app/you").text
-    sam, path = add_sam(owner)
     page = owner.get("/app/you/people").text
-    assert "Sam" in page and "Invited · link open until" in page
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) is None
+    assert 'name="password"' in page and "Starter password" in page
+    r = owner.post("/app/you/people", data={"name": "Sam", "password": "short"}, headers=ORIGIN)
+    assert r.status_code == 400 and "at least 8" in r.text
+    sam = add_sam(owner)
+    page = owner.get("/app/you/people").text
+    assert "Sam" in page and "0 meals logged" in page
+    assert users.authenticate(conn, "Sam", HER_PASSWORD, PASSWORD) == sam
     with client_for(public_settings) as her:
-        page = her.get(path).text
-        assert "Welcome, Sam" in page and 'autocomplete="new-password"' in page
-        assert accept(her, path, again="something else entirely").status_code == 400
-        assert "at least 12" in accept(her, path, "short").text
-        assert accept(her, path, PASSWORD).status_code == 400  # the owner's password
-        r = her.post(path, data={"password": HER_PASSWORD, "again": HER_PASSWORD})
-        assert r.status_code == 403  # not from the page
-        r = accept(her, path)
+        r = her_sign_in(her)
         assert r.status_code == 303 and r.headers["location"] == "/app"
-        assert web.COOKIE in r.cookies or her.cookies.get(web.COOKIE)
         page = her.get("/app/you").text
         assert "Sam" in page and 'href="/app/you/people"' not in page  # not the owner
+        assert 'href="/app/you/password"' in page
         assert her.get("/app/you/people").status_code == 404
-        assert her.post("/app/you/people", data={"name": "Eve"}, headers=ORIGIN).status_code == 404
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) == sam
-    with client_for(public_settings) as again:
-        assert again.get(path).status_code == 410  # used up
-        r = again.post(
-            "/app/login", data={"password": HER_PASSWORD, "next": "/app"}, headers=ORIGIN
+        r = her.post("/app/you/people", data={"name": "Eve", "password": "x" * 9}, headers=ORIGIN)
+        assert r.status_code == 404
+
+
+def test_owner_sets_a_new_password_which_signs_them_out(public_settings, owner, conn):
+    sam = users.add_user(conn, "Sam", HER_PASSWORD)
+    with client_for(public_settings) as her:
+        assert her_sign_in(her).status_code == 303
+        assert her.get("/app/you").status_code == 200
+        page = owner.get(f"/app/you/people/{sam}").text
+        assert "Set a new password" in page
+        r = owner.post(
+            f"/app/you/people/{sam}/password", data={"password": "a brand new one"}, headers=ORIGIN
         )
-        assert r.status_code == 303
-    assert "1 meal" not in owner.get("/app/you/people").text and "0 meals logged" in (
-        owner.get("/app/you/people").text
-    )
+        assert r.status_code == 200 and "Password set." in r.text
+        assert her.get("/app/you").status_code == 303  # signed out
+        assert her_sign_in(her).status_code == 401
+        assert her_sign_in(her, "a brand new one").status_code == 303
+    r = owner.post(f"/app/you/people/{sam}/password", data={"password": "short"}, headers=ORIGIN)
+    assert r.status_code == 400 and "at least 8" in r.text
 
 
-def test_bad_and_expired_links(public_settings, owner, conn):
-    sam, path = add_sam(owner)
-    conn.execute("UPDATE user_invites SET expires_at = 1")
+def test_people_change_their_own_password(public_settings, owner, conn):
+    users.add_user(conn, "Sam", HER_PASSWORD)
+    with client_for(public_settings) as her, client_for(public_settings) as laptop:
+        assert her_sign_in(her).status_code == 303
+        assert her_sign_in(laptop).status_code == 303
+        page = her.get("/app/you/password").text
+        assert 'name="current"' in page and 'name="again"' in page
+
+        def change(current, new, again=None, headers=ORIGIN):
+            data = {"current": current, "password": new, "again": again or new}
+            return her.post("/app/you/password", data=data, headers=headers)
+
+        assert her.post("/app/you/password", data={}).status_code == 403  # not from the page
+        r = change("not my password", "the new one!")
+        assert r.status_code == 400 and "current password isn" in r.text
+        r = change(HER_PASSWORD, "the new one!", "a typo one!")
+        assert r.status_code == 400 and "match" in r.text
+        r = change(HER_PASSWORD, "short")
+        assert r.status_code == 400 and "at least 8" in r.text
+        r = change(HER_PASSWORD, "the new one!")
+        assert r.status_code == 200 and "Password changed." in r.text
+        assert her.get("/app/you").status_code == 200  # still signed in here
+        assert laptop.get("/app/you").status_code == 303  # other browsers signed out
+        assert her_sign_in(laptop, "the new one!").status_code == 303
+    page = owner.get("/app/you/password").text
+    assert "AUTH_PASSWORD" in page and 'name="current"' not in page
+
+
+def test_integrations_show_what_claude_needs(public_settings, conn):
+    users.add_user(conn, "Sam", HER_PASSWORD)
     with client_for(public_settings) as her:
-        assert her.get(path).status_code == 410
-        assert accept(her, path).status_code == 410
-        assert her.get("/app/invite/chomp_invite_nope").status_code == 410
-    assert "Invite expired" in owner.get("/app/you/people").text
-    page = owner.post(f"/app/you/people/{sam}/invite", headers=ORIGIN).text
-    fresh = invite_from(page)
-    assert fresh != path
-    with client_for(public_settings) as her:
-        assert accept(her, fresh).status_code == 303
-
-
-def test_reset_password_keeps_the_old_one_until_used(public_settings, owner, conn):
-    sam = users.add_user(conn, "Sam", HER_PASSWORD, PASSWORD)
-    page = owner.get(f"/app/you/people/{sam}").text
-    assert "Reset password" in page
-    path = invite_from(owner.post(f"/app/you/people/{sam}/invite", headers=ORIGIN).text)
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) == sam
-    assert "password reset link open" in owner.get("/app/you/people").text
-    with client_for(public_settings) as her:
-        assert accept(her, path, "a brand new password").status_code == 303
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) is None
-    assert users.find_by_password(conn, "a brand new password", PASSWORD) == sam
+        her_sign_in(her)
+        page = her.get("/app/you/integrations").text
+        assert f'value="{public_settings.public_url}/mcp"' in page
+        assert f'value="{public_settings.oauth_client_id}"' in page
+        assert f'value="{public_settings.oauth_client_secret}"' in page
+        assert "<b>Sam</b>" in page
 
 
 def test_rename_and_remove(public_settings, owner, conn):
-    sam = users.add_user(conn, "Sam", HER_PASSWORD, PASSWORD)
+    sam = users.add_user(conn, "Sam", HER_PASSWORD)
     with closing(db.connect(public_settings.db_path, sam)) as hers:
         store.add_weights(hers, [("2026-10-13T11:00:00Z", 60.0)], "app")
         store.set_targets(hers, {"kcal": 1800})
@@ -122,9 +133,9 @@ def test_rename_and_remove(public_settings, owner, conn):
     # The owner kept Sam's recipe in a saved meal: removing Sam takes it out, as deleting
     # the recipe would, and drops the meal left empty
     store.save_template(conn, "chili night", [(recipe.food_id, 100)])
-    other = users.add_user(conn, "Max", "max's own password", PASSWORD)
+    other = users.add_user(conn, "Max", "max's own password")
     r = owner.post(f"/app/you/people/{sam}/rename", data={"name": "Max"}, headers=ORIGIN)
-    assert r.status_code == 400 and "already a user named" in r.text
+    assert r.status_code == 400 and "already someone named" in r.text
     r = owner.post(f"/app/you/people/{sam}/rename", data={"name": "Samantha"}, headers=ORIGIN)
     assert r.status_code == 303 and users.name_of(conn, sam) == "Samantha"
     r = owner.post(f"/app/you/people/{sam}/remove", data={"confirm": "Sam"}, headers=ORIGIN)
@@ -177,9 +188,9 @@ def test_connect_iphone_makes_a_token_shown_once(public_settings, owner, conn):
     assert "problem=shortcut_link" in r.headers["location"]
     r = owner.post("/app/you/integrations/shortcut-link", data={"url": LINK}, headers=ORIGIN)
     assert r.status_code == 303 and users.get_setting(conn, web.SHORTCUT_LINK) == LINK
-    sam = users.add_user(conn, "Sam", HER_PASSWORD, PASSWORD)
+    sam = users.add_user(conn, "Sam", HER_PASSWORD)
     with client_for(public_settings) as her:
-        her.post("/app/login", data={"password": HER_PASSWORD, "next": "/app"}, headers=ORIGIN)
+        her_sign_in(her)
         page = her.get("/app/you/integrations").text
         assert "Share your Shortcut" not in page
         page = her.post("/app/you/integrations/ingest-token", headers=ORIGIN).text
@@ -202,11 +213,11 @@ def test_each_person_syncs_with_their_own_hevy_key(public_settings, conn, monkey
 
     monkeypatch.setattr(hevy_sync, "HevyClient", client)
     s = dataclasses.replace(public_settings, hevy_api_key="server-key")
-    sam = users.add_user(conn, "Sam", HER_PASSWORD, PASSWORD)
+    sam = users.add_user(conn, "Sam", HER_PASSWORD)
     assert hevy_sync.keyed_users(conn, s) == [1]
     assert hevy_sync.key_for(conn, s, sam) == ""
     with client_for(s) as her:
-        her.post("/app/login", data={"password": HER_PASSWORD, "next": "/app"}, headers=ORIGIN)
+        her_sign_in(her)
         page = her.get("/app/you/integrations").text
         assert "Sync now" not in page and 'name="key"' in page
         r = her.post("/app/you/integrations/hevy-key", data={"key": "no spaces!"}, headers=ORIGIN)

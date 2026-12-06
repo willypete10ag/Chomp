@@ -7,9 +7,11 @@ bottom. Each part says who does it and on which device.
 Each person gets their own meal log, goals, weigh-ins, activity and workouts. The food list
 is shared.
 
-**About passwords.** You, the owner, sign in with `AUTH_PASSWORD` from the server's `.env`.
-Nobody else uses that. Everyone else picks their own password, and Chomp tells people apart
-by password, so two people can't have the same one.
+**About signing in.** Everyone signs in with their name and a password, on the dashboard and
+when they connect Claude. You, the owner, use your name (`owner` until you rename yourself on
+**You › People**) and `AUTH_PASSWORD` from the server's `.env`. Everyone else gets a password
+from you and can change it. Once signed in, people stay signed in: a dashboard sign-in lasts a
+year and renews itself whenever they use it, and Claude stays connected the same way.
 
 ## Part 1. You: share the Shortcut (once, on your iPhone)
 
@@ -51,23 +53,22 @@ person then pastes their token into that top box themselves after adding the Sho
 
 ## Part 2. You: add them (on the dashboard)
 
-1. **You › People**. Type their name and tap **Add person**.
-2. Chomp shows an invite link. Tap **Copy** and send it to them (text, email).
-
-The link works once, for 7 days. You never see their password.
+1. **You › People**. Type their name and a starter password (8 characters or more), and tap
+   **Add person**.
+2. Tell them their name and password (text it, say it out loud).
 
 If Cloudflare Access covers your dashboard ([setup, step 7](setup.md#optional-cloudflare-access-in-front-of-the-dashboard)),
-add their email to the Access policy first, or the link stops at Cloudflare's login page.
-Most setups don't use Access; Chomp's own password sign-in protects the dashboard either way.
+add their email to the Access policy first, or they stop at Cloudflare's login page.
+Most setups don't use Access; Chomp's own sign-in protects the dashboard either way.
 
-## Part 3. Them: pick a password (on their iPhone)
+## Part 3. Them: sign in (on their iPhone)
 
-1. Open the invite link.
-2. Pick a password (12 characters or more), type it twice, and tap **Save and sign in**.
-   Save it in their password manager.
+1. Open `https://chomp.<your-domain>/app` in Safari and sign in with their name and password.
+2. Optional: **You › Password** to change the password to one of their own.
 
 They're now on their own dashboard. Add it to the home screen if they like (Share › Add to
-Home Screen in Safari).
+Home Screen in Safari). The home screen icon keeps its own sign-in, separate from Safari, so
+they sign in once more there. After that it stays signed in.
 
 ## Part 4. Them: connect their iPhone (on their iPhone)
 
@@ -124,11 +125,18 @@ Hevy's API only works with Hevy Pro, and each key only sees its own account. So:
 
 ## Part 7. Them: Claude (optional)
 
-To log meals by chatting, they add Chomp in **their own** Claude account exactly as in
-[setup, step 6](setup.md#6-add-the-connector-in-claude): same address, same
-`OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET` (you give them these), and on the "Connect
-Claude to Chomp" page they type **their** password. If they use ChatGPT instead, their
-connector's callback URL must be added to `CONNECTOR_CALLBACKS` in `chomp/auth.py` first (see
+To log meals by chatting, they add Chomp in **their own** Claude account. Everything they need
+is on the dashboard: **You › Integrations**, in the **Claude** box, with Copy buttons.
+
+1. In Claude (web or desktop): **Customize › Connectors › Add custom connector**.
+2. Name: `Chomp`. URL: the **Address** from the Claude box.
+3. **Advanced settings**: paste the **OAuth Client ID** and **OAuth Client Secret** from the
+   Claude box.
+4. **Add**, then **Connect**. On the "Connect to Chomp" page they type their name and
+   password, and tap **Allow**.
+
+That's once: it stays connected. If they use ChatGPT instead, their connector's callback URL
+must be added to `CONNECTOR_CALLBACKS` in `chomp/auth.py` first (see
 [Add the ChatGPT connector](setup.md#add-the-chatgpt-connector)).
 
 ## Troubleshooting
@@ -147,8 +155,13 @@ of URL*. Run it and read the answer:
 - **Active calories equal steps**: a field points at the wrong action. In **Get Contents of
   URL**, check each row's blue bubble is the right one.
 
-**Forgot their password?** You: **You › People**, tap them, **Reset password**, and send
-them the new link. Their old password works until they use it.
+**Forgot their password?** You: **You › People**, tap them, type a new one under **Set a new
+password**, and tell them. This signs them out everywhere, Claude included, so they sign in
+again with the new one (and reconnect Claude: **Customize › Connectors**, Chomp, **Connect**).
+
+**Keeps getting signed out?** Changing their own password on **You › Password** keeps them
+signed in. A password set by you signs them out everywhere, on purpose. Otherwise a sign-in
+only ends after a year without use, or if they clear Safari's website data.
 
 **Remove someone:** **You › People**, tap them, type their name under **Remove** and tap
 **Remove**. This deletes their whole log; foods stay.

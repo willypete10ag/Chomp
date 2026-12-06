@@ -66,7 +66,7 @@ def test_streak_and_history():
 
 
 def test_goal_is_per_person(public_settings, conn):
-    sam = users.add_user(conn, "Sam", "sam's own password", "pw")
+    sam = users.add_user(conn, "Sam", "sam's own password")
     store.set_gym_goal(conn, 6)
     with closing(db.connect(public_settings.db_path, sam)) as hers:
         assert store.get_gym_goal(hers) is None

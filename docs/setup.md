@@ -79,11 +79,13 @@ Claude (web or desktop) > Customize > Connectors > Add custom connector:
 - Name: `Chomp`. URL: `https://chomp.<your-domain>/mcp`
 - Advanced settings: OAuth Client ID = your `OAUTH_CLIENT_ID`, OAuth Client Secret = your
   `OAUTH_CLIENT_SECRET`.
-- Add, then Connect. A "Connect Claude to Chomp" page opens: enter `AUTH_PASSWORD`, Allow.
+- Add, then Connect. A "Connect to Chomp" page opens: enter your name (`owner` until you
+  rename yourself on You › People) and `AUTH_PASSWORD`, then Allow.
 
 Turn Chomp on in a chat (+ menu > Connectors) and ask Claude to call `server_info`. The
 connector stays signed in across restarts (tokens are stored hashed in the database and
-refresh themselves). Five wrong passwords lock the sign-in page for 15 minutes.
+refresh themselves; only a year without use signs it out). Five wrong passwords for one name
+lock that name for 15 minutes.
 
 Alternative: if your dialog has a **Request headers** section, you can choose No sign-in and
 add header `authorization` = `Bearer <BEARER_TOKEN>` instead. Claude allows only one
@@ -103,8 +105,9 @@ wildcard, and redeploy before connecting. ChatGPT voice-mode tool use is not ver
 
 ## 7. Open the dashboard
 
-Go to `https://chomp.<your-domain>/app` and sign in with your password (`AUTH_PASSWORD`
-for the owner). A sign-in lasts 30 days; the same five-wrong-passwords lockout applies. It
+Go to `https://chomp.<your-domain>/app` and sign in with your name and password
+(`AUTH_PASSWORD` for the owner). You stay signed in on that device: a sign-in lasts a year and
+using the dashboard renews it. The same five-wrong-passwords lockout applies. It
 works without Claude too (see [Features](features.md)); searching USDA from the
 dashboard needs `FDC_API_KEY`. The barcode camera needs the HTTPS address and asks for
 camera access on the first scan. Deleting a food deletes it for everyone, but meals already

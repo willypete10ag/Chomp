@@ -263,15 +263,15 @@ Each person has their own log (#46, migration 0006): `meals` (and so entries), `
 `portions`, `meal_templates`, `recipes`, `undo_actions`, `web_sessions` and `oauth_tokens` carry a
 `user_id`; `foods` are shared, so anyone's saved or label foods turn up in everyone's search
 (use counts are per person). User 1 is the owner, holds everything logged before users
-existed, and signs in with `AUTH_PASSWORD`. Others are added by the owner on You › People
-(#109) or with `chomp user add NAME`, and have a scrypt-hashed password in `users`. People
-adds a name only and shows a one-time invite link (`/app/invite/<token>`, 7 days, the token
-SHA-256 hashed in `user_invites`, migration 0020); opening it sets the person's password and
-signs them in, so the owner never sees it. Reset password is a new link; the old password
-works until it is used. Removing someone deletes their whole log (foods stay; their recipes'
-food rows are deleted like any food, leaving others' saved meals). A password alone identifies the person (no two
-users may share one; the server won't start if `AUTH_PASSWORD` matches another user's), so the consent page and dashboard sign-in stay a single password box;
-the sign-in's user becomes the OAuth token's subject or the dashboard session's user.
+existed, and signs in with their name and `AUTH_PASSWORD`. Others are added by the owner on
+You › People or with `chomp user add NAME`, with a name and a starter password (8 characters
+or more, scrypt-hashed in `users`), which they can change on You › Password (that keeps them
+signed in, and signs out their other browsers). The owner can set a new password on the
+person's page, which signs them out everywhere, connectors included. Invite links (#109) were
+dropped for this (#145, migration 0023). Removing someone deletes their whole log (foods stay;
+their recipes' food rows are deleted like any food, leaving others' saved meals). Sign-in, on
+the dashboard and the consent page, takes a name (any case) and a password (#145), so
+passwords needn't be unique; the sign-in's user becomes the OAuth token's subject or the dashboard session's user.
 `store.py` reads the user from the connection (`db.connect(path, user_id)`) and treats
 another user's meal or entry as not found. The static `BEARER_TOKEN` is the owner's; in
 local-only mode everything is the owner's.
@@ -430,8 +430,8 @@ Tool descriptions matter: they are Claude's only documentation. Each should say 
 
 ## Security
 - Cloudflare Tunnel (cloudflared in Compose, outbound only) exposes Chomp's hostname; Chomp answers only `/mcp`, `/consent`, the OAuth routes and metadata, `/ingest/health` (phones), and the `/app` dashboard. `/health` answers loopback only (the container health check). Zero Trust Access browser login would block Claude's servers, so no interactive SSO sits in front of `/mcp` or the OAuth routes; Access may cover the `/app` path only (docs/setup.md, step 7).
-- Dashboard sign-in: a password page (the person's own password, sharing the consent page's lockout) starts a 30-day session for that user. The cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/app`) holds a random token stored as a SHA-256 hash in `web_sessions` (migration 0004). Every POST must carry the public origin (CSRF check). Pages send a strict CSP: scripts and styles from Chomp itself only, nothing inline (the ZXing barcode reader is vendored for this); media may come from the camera (`mediastream:`). Label photos (20 MB at most) are read in memory, one at a time, and never stored. Food photos are served only to signed-in people. In local-only mode the dashboard, like `/mcp`, needs no sign-in.
-- Auth (`chomp/auth.py`, decided on #24): Chomp is its own minimal OAuth 2.1 server; the password typed on the consent page picks the user (#46). One pre-registered client (ID and secret entered in Claude or ChatGPT's connector dialog; exact callback allowlist includes both Claude domains and the configured ChatGPT connector), PKCE S256, a password-protected consent page (5 wrong tries lock it for 15 min), 1 h access tokens, 90-day rotating refresh tokens. Tokens are stored as SHA-256 hashes in `oauth_tokens` (migration 0003), so restarts keep the connector signed in. Dynamic client registration is off. An optional static `BEARER_TOKEN` is also accepted (Inspector, or the connector's Request headers beta).
+- Dashboard sign-in: a name and password page (sharing the consent page's per-name lockout) starts a session for that user that lasts a year and slides: using the dashboard renews it (at most daily, sending the cookie again), so only a year without use signs out (#145). The cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/app`) holds a random token stored as a SHA-256 hash in `web_sessions` (migration 0004). Every POST must carry the public origin (CSRF check). Pages send a strict CSP: scripts and styles from Chomp itself only, nothing inline (the ZXing barcode reader is vendored for this); media may come from the camera (`mediastream:`). Label photos (20 MB at most) are read in memory, one at a time, and never stored. Food photos are served only to signed-in people. In local-only mode the dashboard, like `/mcp`, needs no sign-in.
+- Auth (`chomp/auth.py`, decided on #24): Chomp is its own minimal OAuth 2.1 server; the name and password typed on the consent page pick the user (#46, #145). One pre-registered client (ID and secret entered in Claude or ChatGPT's connector dialog, and shown to every signed-in person on Integrations; exact callback allowlist includes both Claude domains and the configured ChatGPT connector), PKCE S256, a consent page with name and password (5 wrong tries for one name lock that name for 15 min; others can still sign in), 1-day access tokens, and refresh tokens that last a year from each refresh. Refreshing rotates the refresh token, but the old one keeps working for a day (`REFRESH_GRACE_S`), so a refresh whose answer was lost and is retried doesn't disconnect the connector (#145). Tokens are stored as SHA-256 hashes in `oauth_tokens` (migration 0003), so restarts keep the connector signed in. Dynamic client registration is off. An optional static `BEARER_TOKEN` is also accepted (Inspector, or the connector's Request headers beta).
 - Health ingest tokens (decided on #101): one per person, made with Connect iPhone on You ›
   Integrations (#109) or `chomp user ingest-token NAME` (shown once, replaces the old one;
   `--revoke` removes it). Connect iPhone links the shared Send to Chomp Shortcut, whose iCloud
