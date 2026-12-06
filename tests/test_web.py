@@ -129,6 +129,17 @@ def test_wrong_password_locks_out_that_name_only(http, conn):
     assert r.status_code == 303
 
 
+def test_made_up_names_cant_clear_a_real_lockout(http):
+    for _ in range(auth.MAX_FAILURES):
+        http.post("/app/login", data={"name": "owner", "password": "nope"}, headers=ORIGIN)
+    for i in range(50):  # each wrong try under a new made-up name
+        http.post("/app/login", data={"name": f"x{i}", "password": "nope"}, headers=ORIGIN)
+    r = http.post("/app/login", data={"name": "owner", "password": PASSWORD}, headers=ORIGIN)
+    assert r.status_code == 429
+    r = http.post("/app/login", data={"name": "x99", "password": "nope"}, headers=ORIGIN)
+    assert r.status_code == 429  # made-up names share one counter
+
+
 def test_sessions_last_a_year_and_slide_with_use(http, conn, monkeypatch):
     sign_in(http)
     token = http.cookies[web.COOKIE]

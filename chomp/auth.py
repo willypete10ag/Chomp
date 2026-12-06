@@ -57,7 +57,7 @@ MAX_PENDING = 20
 # that name until the window passes. Other people can still sign in (#145).
 MAX_FAILURES = 5
 LOCKOUT_S = 900
-MAX_LOCK_KEYS = 1000
+UNKNOWN_NAME = ""  # the lockout key every name that isn't a user shares
 MIN_OWNER_PASSWORD_LEN = 12
 MIN_SECRET_LEN = 32
 CONNECTOR_CALLBACKS = (
@@ -180,9 +180,13 @@ class ChompAuthProvider:
             return None
         return item[1]
 
-    @staticmethod
-    def _lock_key(name: str) -> str:
-        return " ".join(name.split()).casefold()
+    def _lock_key(self, name: str) -> str:
+        """The lockout counter a name counts against: a real user's own, or one shared by every
+        name that isn't a user, so made-up names can't crowd real users' lockouts out."""
+        key = " ".join(name.split()).casefold()
+        with self._connect() as conn:
+            known = conn.execute("SELECT 1 FROM users WHERE name = ?", (key,)).fetchone()
+        return key if known else UNKNOWN_NAME
 
     def locked_out(self, name: str) -> bool:
         """Whether this name has had too many wrong passwords lately."""
@@ -197,10 +201,7 @@ class ChompAuthProvider:
         with self._connect() as conn:
             user_id = users.authenticate(conn, name, password, self.password)
         if user_id is None:
-            key = self._lock_key(name)
-            if key not in self.failures and len(self.failures) >= MAX_LOCK_KEYS:
-                del self.failures[next(iter(self.failures))]  # forget the oldest name
-            self.failures.setdefault(key, []).append(time.time())
+            self.failures.setdefault(self._lock_key(name), []).append(time.time())
         return user_id
 
     def approve(self, session: str, user_id: int) -> str | None:
