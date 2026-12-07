@@ -31,7 +31,12 @@ def test_tabs_and_the_log_button(http):
 
 def test_icons_render_on_every_new_page(http):
     sign_in(http)
-    for path in ("/app/you", "/app/you/integrations", "/app/actions", "/app/progress/training"):
+    for path in (
+        "/app/you",
+        "/app/you/integrations/health",
+        "/app/actions",
+        "/app/progress/training",
+    ):
         page = http.get(path).text
         assert "<svg" in page and "coroutine" not in page, path
 
@@ -86,25 +91,34 @@ def test_you_page(http):
     sign_in(http)
     page = http.get("/app/you").text
     assert 'href="/app/targets?back=%2Fapp%2Fyou"' in page
-    assert 'href="/app/you/integrations#health"' in page
-    assert 'href="/app/you/integrations#hevy"' in page
-    assert 'href="/app/you/integrations#claude"' in page  # public: there's a connector URL
-    assert 'href="/app/you/integrations#chatgpt"' in page
+    assert 'href="/app/you/integrations/health"' in page
+    assert 'href="/app/you/integrations/hevy"' in page
+    assert 'href="/app/you/integrations/claude"' in page  # public: there's a connector URL
+    assert 'href="/app/you/integrations/chatgpt"' in page
     assert "data-theme-pick" in page
     assert 'action="/app/logout"' in page and "Sign out" in page
 
 
 def test_you_page_locally(local):
     page = local.get("/app/you").text
-    assert "Sign out" not in page and "#claude" not in page and "#chatgpt" not in page
+    assert "Sign out" not in page and "/claude" not in page and "/chatgpt" not in page
+    assert local.get("/app/you/integrations/claude").status_code == 404
 
 
-def test_integrations_page(http):
+def test_each_integration_has_its_own_page(http):
     sign_in(http)
-    page = http.get("/app/you/integrations").text
-    assert 'id="health"' in page and 'id="hevy"' in page and 'id="claude"' in page
-    assert "/mcp" in page and "No workouts yet." in page
-    assert 'id="chatgpt"' in page and "User-Defined OAuth Client" in page
+    r = http.get("/app/you/integrations")  # the old all-in-one page
+    assert r.status_code == 303 and r.headers["location"] == "/app/you#integrations"
+    ids = ("health", "hevy", "claude", "chatgpt")
+    for which in ids:
+        page = http.get(f"/app/you/integrations/{which}").text
+        assert f'id="{which}"' in page, which
+        assert all(f'id="{other}"' not in page for other in ids if other != which), which
+        assert 'href="/app/you"' in page  # back to You
+    assert "No workouts yet." in http.get("/app/you/integrations/hevy").text
+    assert "/mcp" in http.get("/app/you/integrations/claude").text
+    page = http.get("/app/you/integrations/chatgpt").text
+    assert "User-Defined OAuth Client" in page
     assert "client_secret_post" in page
     assert "https://chatgpt.com/connector/oauth/" in page  # the allowlisted callback
 

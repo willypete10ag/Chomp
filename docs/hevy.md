@@ -3,7 +3,7 @@
 With Hevy Pro, Chomp pulls your workouts from Hevy's API by itself, edits and deletes included.
 Each person makes their own key at
 [hevy.com/settings?developer](https://hevy.com/settings?developer), then pastes it on
-**You › Integrations › Hevy** and taps **Save and sync**. Chomp checks it with Hevy (a key
+**You › Hevy** (under Integrations) and taps **Save and sync**. Chomp checks it with Hevy (a key
 Hevy refuses isn't kept), and the first sync starts right away. **Remove your Hevy key** stops
 syncing; workouts already in Chomp stay.
 
@@ -18,14 +18,14 @@ HEVY_API_KEY=your-key       # never commit it
 
 The first sync (shortly after the server starts) pulls every workout and takes over ones you
 imported from CSV before, matched by start time, so nothing is doubled. After that Chomp asks
-Hevy for what changed every 15 minutes, for everyone with a key. **You › Integrations › Hevy**
+Hevy for what changed every 15 minutes, for everyone with a key. **You › Hevy** (under Integrations)
 shows when it last checked and whether that worked, with a **Sync now** button. On the server,
 `docker compose exec chomp chomp sync-hevy` runs a sync for everyone (`--user Sam` for one
 person, `--full` pulls everything again).
 Workouts show under **Progress › Training**.
 
 Without Pro, import Hevy's CSV instead. In Hevy: Profile › Settings › Export & Import Data ›
-Export Workouts. Then on **You › Integrations › Hevy**, pick the CSV. Import again whenever
+Export Workouts. Then on **You › Hevy** (under Integrations), pick the CSV. Import again whenever
 you like; only new or changed workouts are added (workouts the API sync brought in are left
 as they are). A big first import can also be done on the server:
 

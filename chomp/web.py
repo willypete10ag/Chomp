@@ -93,6 +93,11 @@ ACTIVITY_PAGE = f"{PROGRESS}/activity"  # was /app/activity
 TRAINING_PAGE = f"{PROGRESS}/training"  # was /app/workouts
 YOU = f"{PREFIX}/you"
 INTEGRATIONS = f"{YOU}/integrations"
+# One page per integration (#147); the list of them is on You
+HEALTH_PAGE = f"{INTEGRATIONS}/health"
+HEVY_PAGE = f"{INTEGRATIONS}/hevy"
+CLAUDE_PAGE = f"{INTEGRATIONS}/claude"
+CHATGPT_PAGE = f"{INTEGRATIONS}/chatgpt"
 GOALS_PAGE = f"{PREFIX}/targets"  # the daily nutrition goals
 BODY_GOALS = f"{YOU}/body-goals"  # goal weight and step goal (#105)
 GYM_GOAL = f"{YOU}/gym-goal"  # gym days a week
@@ -3256,7 +3261,7 @@ def add_routes(
             )
             tiles_html.append(
                 day_tile(
-                    ACTIVITY_PAGE if synced else f"{INTEGRATIONS}#health",
+                    ACTIVITY_PAGE if synced else f"{HEALTH_PAGE}",
                     "footprints",
                     "steps",
                     "Steps",
@@ -3282,7 +3287,7 @@ def add_routes(
         else:
             tiles_html.append(
                 day_tile(
-                    f"{ACTIVITY_PAGE}?metric=exercise" if synced else f"{INTEGRATIONS}#health",
+                    f"{ACTIVITY_PAGE}?metric=exercise" if synced else f"{HEALTH_PAGE}",
                     "timer",
                     "exercise",
                     "Exercise",
@@ -3365,7 +3370,7 @@ def add_routes(
         else:
             tiles_html.append(
                 day_tile(
-                    f"{INTEGRATIONS}#hevy",
+                    f"{HEVY_PAGE}",
                     "dumbbell",
                     "train",
                     "Training",
@@ -3415,7 +3420,7 @@ def add_routes(
         fresh = ""
         if synced:
             fresh = fresh_tag(
-                f"{INTEGRATIONS}#health", "heart-pulse", "Apple Health", sent_text(synced, now)
+                f"{HEALTH_PAGE}", "heart-pulse", "Apple Health", sent_text(synced, now)
             )
         head = [
             '<header class="daynav">',
@@ -6393,19 +6398,19 @@ def add_routes(
             return no
         size = int_param(request.headers.get("content-length"))
         if size is not None and size > HEALTH_MAX:
-            return go(f"{INTEGRATIONS}?problem=health_big#health")
+            return go(f"{HEALTH_PAGE}?problem=health_big")
         async with request.form(max_files=1, max_fields=2) as form:
             upload = form.get("export")
             if not hasattr(upload, "file"):
-                return go(f"{INTEGRATIONS}?problem=health#health")
+                return go(f"{HEALTH_PAGE}?problem=health")
             if (upload.size or 0) > HEALTH_MAX:
-                return go(f"{INTEGRATIONS}?problem=health_big#health")
+                return go(f"{HEALTH_PAGE}?problem=health_big")
             try:
                 parsed = await anyio.to_thread.run_sync(
                     health_export.read, upload.file, tz, limiter=health_limit
                 )
             except health_export.ExportError:
-                return go(f"{INTEGRATIONS}?problem=health#health")
+                return go(f"{HEALTH_PAGE}?problem=health")
         with connect(request) as conn:
             weights = store.add_weights(conn, parsed.weights.items(), "health")
             activity = store.import_activity_days(conn, health_export.day_rows(parsed, tz))
@@ -6421,7 +6426,7 @@ def add_routes(
         done = (
             f"{weights.added}-{activity.added}-{activity.updated}-{activity.kept}-{parsed.rejected}"
         )
-        return go(f"{INTEGRATIONS}?health={done}#health")
+        return go(f"{HEALTH_PAGE}?health={done}")
 
     @route(WORKOUTS + "/import", methods=["POST"])
     async def workouts_import(request: Request) -> Response:
@@ -6429,16 +6434,16 @@ def add_routes(
             return no
         size = int_param(request.headers.get("content-length"))
         if size is not None and size > HEVY_MAX:
-            return go(f"{INTEGRATIONS}?problem=hevy_big#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_big")
         async with request.form(max_files=1, max_fields=2) as form:
             upload = form.get("csv")
             data = await upload.read() if hasattr(upload, "read") else b""
         if len(data) > HEVY_MAX:
-            return go(f"{INTEGRATIONS}?problem=hevy_big#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_big")
         try:
             parsed = hevy.parse(data, tz)
         except hevy.HevyError:
-            return go(f"{INTEGRATIONS}?problem=hevy#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy")
         with connect(request) as conn:
             counts = store.import_workouts(conn, parsed.workouts, "hevy")
         log.info(
@@ -6450,7 +6455,7 @@ def add_routes(
             parsed.rejected,
         )
         done = f"{counts.added}-{counts.updated}-{counts.unchanged}-{parsed.incomplete}"
-        return go(f"{INTEGRATIONS}?hevy={done}#hevy")
+        return go(f"{HEVY_PAGE}?hevy={done}")
 
     @route(WORKOUTS + "/sync", methods=["POST"])
     async def workouts_sync(request: Request) -> Response:
@@ -6459,12 +6464,12 @@ def add_routes(
             return no
         with connect(request) as conn:
             if not hevy_syncs(conn, request):
-                return go(f"{INTEGRATIONS}#hevy")
+                return go(f"{HEVY_PAGE}")
         result = await anyio.to_thread.run_sync(hevy_sync.run, settings, user_of(request))
         if result.error:
-            return go(f"{INTEGRATIONS}?problem=hevy_sync#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_sync")
         done = f"{result.added}-{result.updated}-{result.deleted}"
-        return go(f"{INTEGRATIONS}?hevysync={done}#hevy")
+        return go(f"{HEVY_PAGE}?hevysync={done}")
 
     @route(WORKOUTS + "/{workout_id:int}", methods=["GET"])
     async def workout_view(request: Request) -> Response:
@@ -7042,7 +7047,7 @@ def add_routes(
             parts.append(
                 '<section class="card empty"><p>Nothing to show yet.</p>'
                 '<p class="muted small">Log food, add a weigh-in, or connect Apple Health and'
-                f' Hevy in <a href="{INTEGRATIONS}">Integrations</a>, and your trends appear'
+                f' Hevy in <a href="{HEVY_PAGE}">Integrations</a>, and your trends appear'
                 " here.</p></section>"
             )
         return progress_page(request, "Progress", "".join(parts))
@@ -7494,14 +7499,12 @@ def add_routes(
             parts.append(
                 '<section class="card empty"><p>No activity yet.</p><p class="muted small">'
                 "Steps, energy, exercise minutes and distance arrive from Apple Health"
-                f' once your phone sends them. <a href="{INTEGRATIONS}#health">Set it up in'
+                f' once your phone sends them. <a href="{HEALTH_PAGE}">Set it up in'
                 " Integrations</a>.</p></section>"
             )
             return progress_page(request, "Activity", "".join(parts), "steps")
         parts.append(
-            fresh_tag(
-                f"{INTEGRATIONS}#health", "heart-pulse", "Apple Health", sent_text(synced, last)
-            )
+            fresh_tag(f"{HEALTH_PAGE}", "heart-pulse", "Apple Health", sent_text(synced, last))
         )
 
         if span == 1:
@@ -7731,7 +7734,7 @@ def add_routes(
         if summary["count"]:
             parts.append(
                 fresh_tag(
-                    f"{INTEGRATIONS}#hevy",
+                    f"{HEVY_PAGE}",
                     "dumbbell",
                     "Hevy",
                     # Hevy has no API, so this is as fresh as the last export brought in
@@ -7743,7 +7746,7 @@ def add_routes(
         if not summary["count"]:
             parts.append(
                 '<section class="card empty"><p>No workouts yet.</p><p class="muted small">'
-                f'<a href="{INTEGRATIONS}#hevy">Import your Hevy export</a> to bring in your'
+                f'<a href="{HEVY_PAGE}">Import your Hevy export</a> to bring in your'
                 " history.</p></section>"
             )
             return progress_page(request, "Training", "".join(parts), "train")
@@ -7935,15 +7938,15 @@ def add_routes(
             else "No workouts imported yet"
         )
         integrations = [
-            item(f"{INTEGRATIONS}#health", "heart-pulse", "burn", "Apple Health", e(health)),
-            item(f"{INTEGRATIONS}#hevy", "dumbbell", "train", "Hevy", e(hevy_note)),
+            item(f"{HEALTH_PAGE}", "heart-pulse", "burn", "Apple Health", e(health)),
+            item(f"{HEVY_PAGE}", "dumbbell", "train", "Hevy", e(hevy_note)),
         ]
         if settings.public_url:
             integrations.append(
-                item(f"{INTEGRATIONS}#claude", "sparkles", "protein", "Claude", "Connector address")
+                item(CLAUDE_PAGE, "sparkles", "protein", "Claude", "Connect Claude to Chomp")
             )
             integrations.append(
-                item(f"{INTEGRATIONS}#chatgpt", "bot", "protein", "ChatGPT", "Connector setup")
+                item(CHATGPT_PAGE, "bot", "protein", "ChatGPT", "Connect ChatGPT to Chomp")
             )
         picks = "".join(
             f'<button type="button" data-theme-pick="{key}">{label}</button>'
@@ -7994,7 +7997,7 @@ def add_routes(
                 else "Optional: how many days a week you train",
             )
             + "</section>"
-            + '<section class="group"><h2>Integrations</h2>'
+            + '<section class="group" id="integrations"><h2>Integrations</h2>'
             + "".join(integrations)
             + "</section>"
             + '<section class="group js-only"><h2>Appearance</h2>'
@@ -8408,9 +8411,25 @@ def add_routes(
 
     @route(INTEGRATIONS, methods=["GET"])
     async def integrations(request: Request) -> Response:
-        if not signed_in(request):
-            return to_login(request)
-        return integrations_page(request)
+        """The integrations are listed on You; this old address goes there."""
+        return go(f"{YOU}#integrations")
+
+    def integration_route(path: str, which: str) -> None:
+        @route(path, methods=["GET"])
+        async def integration(request: Request) -> Response:
+            if not signed_in(request):
+                return to_login(request)
+            if which in ("claude", "chatgpt") and not settings.public_url:
+                return message("Not found", "There's no such page.", 404, signed_in=True)
+            return integrations_page(request, which)
+
+    for path, which in (
+        (HEALTH_PAGE, "health"),
+        (HEVY_PAGE, "hevy"),
+        (CLAUDE_PAGE, "claude"),
+        (CHATGPT_PAGE, "chatgpt"),
+    ):
+        integration_route(path, which)
 
     def connect_iphone(token: str, has_token: bool, link: str) -> str:
         """Connect iPhone (#109): make the phone's ingest token here and copy it into the
@@ -8496,9 +8515,9 @@ def add_routes(
             )
         return form
 
-    def integrations_page(request: Request, token: str = "") -> Response:
-        """Where data comes in from (#105): Apple Health (the phone's sends, Connect iPhone and
-        the export import), Hevy (your API key, or its CSV), and the Claude and ChatGPT
+    def integrations_page(request: Request, which: str, token: str = "") -> Response:
+        """One integration's page (#105, #147): `health` (the phone's sends, Connect iPhone and
+        the export import), `hevy` (your API key, or its CSV), or the `claude` and `chatgpt`
         connectors. Imports land back here; `token` is a phone token made just now."""
         params = request.query_params
         last = today()
@@ -8603,17 +8622,23 @@ def add_routes(
                 '<details><summary class="small muted">No Hevy Pro? Import a CSV export'
                 f"</summary>{hevy_import()}</details>"
             )
-        parts = [
-            back_head(YOU, "You", "Integrations"),
-            banner,
+        titles = {
+            "health": "Apple Health",
+            "hevy": "Hevy",
+            "claude": "Claude",
+            "chatgpt": "ChatGPT",
+        }
+        sections = {}
+        sections["health"] = (
             f'<section class="card" id="health"><h2>{icon("heart-pulse")} Apple Health</h2>'
             f'<p class="small">{e(health_status)}</p>{connect_iphone(token, has_token, link)}'
             + (shortcut_link_form(link) if user_id == users.OWNER_ID else "")
             + '<details><summary class="small muted">Import your history (export.zip)'
-            f"</summary>{health_import()}</details></section>",
-            f'<section class="card" id="hevy"><h2>{icon("dumbbell")} Hevy</h2>'
-            f"{hevy_body}</section>",
-        ]
+            f"</summary>{health_import()}</details></section>"
+        )
+        sections["hevy"] = (
+            f'<section class="card" id="hevy"><h2>{icon("dumbbell")} Hevy</h2>{hevy_body}</section>'
+        )
         if settings.public_url:
 
             def copyable(field_id: str, value: str, label: str) -> str:
@@ -8624,7 +8649,7 @@ def add_routes(
                 )
 
             name = account(request)
-            parts.append(
+            sections["claude"] = (
                 f'<section class="card stack" id="claude"><h2>{icon("sparkles")} Claude</h2>'
                 '<p class="small muted">Log and look things up from a chat. In Claude (web or'
                 " desktop): <b>Customize &rsaquo; Connectors &rsaquo; Add custom"
@@ -8649,7 +8674,7 @@ def add_routes(
                 if settings.oauth_client_id
                 else ""
             )
-            parts.append(
+            sections["chatgpt"] = (
                 f'<section class="card" id="chatgpt"><h2>{icon("bot")} ChatGPT</h2>'
                 '<p class="small muted">Add Chomp as a custom MCP server in ChatGPT'
                 ' (docs/setup.md, "Add the ChatGPT connector") to log and look things up from a'
@@ -8672,7 +8697,8 @@ def add_routes(
                 + (f' Allowed now:</p><ul class="small">{callbacks}</ul>' if callbacks else "</p>")
                 + "</section>"
             )
-        return you_page(request, "Integrations", "".join(parts))
+        title = titles[which]
+        return you_page(request, title, back_head(YOU, "You", title) + banner + sections[which])
 
     @route(INTEGRATIONS + "/ingest-token", methods=["POST"])
     async def ingest_token(request: Request) -> Response:
@@ -8683,7 +8709,7 @@ def add_routes(
         with connect(request) as conn:
             token = health.new_token(conn, user_of(request))
         log.info("dashboard: user %d made a phone token", user_of(request))
-        return integrations_page(request, token)
+        return integrations_page(request, "health", token)
 
     @route(INTEGRATIONS + "/shortcut-link", methods=["POST"])
     async def shortcut_link(request: Request) -> Response:
@@ -8695,10 +8721,10 @@ def add_routes(
         form = await request.form()
         url = str(form.get("url", "")).strip()
         if url and not SHORTCUT_LINK_RE.fullmatch(url):
-            return go(f"{INTEGRATIONS}?problem=shortcut_link#health")
+            return go(f"{HEALTH_PAGE}?problem=shortcut_link")
         with connect(request) as conn:
             users.set_setting(conn, SHORTCUT_LINK, url)
-        return go(f"{INTEGRATIONS}#health")
+        return go(f"{HEALTH_PAGE}")
 
     @route(INTEGRATIONS + "/hevy-key", methods=["POST"])
     async def hevy_key(request: Request) -> Response:
@@ -8712,22 +8738,22 @@ def add_routes(
             with connect(request) as conn:
                 hevy_sync.remove_key(conn, user_id)
             log.info("dashboard: user %d removed their Hevy key", user_id)
-            return go(f"{INTEGRATIONS}#hevy")
+            return go(f"{HEVY_PAGE}")
         key = str(form.get("key", "")).strip()
         if not HEVY_KEY_RE.fullmatch(key):
-            return go(f"{INTEGRATIONS}?problem=hevy_key_bad#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_key_bad")
         with connect(request) as conn:
             hevy_sync.save_key(conn, user_id, key)
         result = await anyio.to_thread.run_sync(hevy_sync.run, settings, user_id)
         if result.key_refused:
             with connect(request) as conn:
                 hevy_sync.remove_key(conn, user_id)
-            return go(f"{INTEGRATIONS}?problem=hevy_key#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_key")
         log.info("dashboard: user %d saved a Hevy key", user_id)
         if result.error:
-            return go(f"{INTEGRATIONS}?problem=hevy_sync#hevy")
+            return go(f"{HEVY_PAGE}?problem=hevy_sync")
         done = f"{result.added}-{result.updated}-{result.deleted}"
-        return go(f"{INTEGRATIONS}?hevysync={done}#hevy")
+        return go(f"{HEVY_PAGE}?hevysync={done}")
 
     @route(ACTIONS, methods=["GET"])
     async def actions(request: Request) -> Response:

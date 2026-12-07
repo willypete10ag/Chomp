@@ -352,7 +352,7 @@ def test_cli_sync_needs_a_key(settings, conn, monkeypatch, capsys):
 def test_integrations_sync_now(public_settings, conn, monkeypatch):
     with client_for(public_settings) as http:  # no key: only the CSV import
         sign_in(http)
-        page = http.get("/app/you/integrations").text
+        page = http.get("/app/you/integrations/hevy").text
         assert "Sync now" not in page and 'action="/app/workouts/import"' in page
     on = dataclasses.replace(public_settings, hevy_api_key="test-key", hevy_sync_minutes=15)
     results = [
@@ -372,11 +372,11 @@ def test_integrations_sync_now(public_settings, conn, monkeypatch):
     monkeypatch.setattr(hevy_sync, "run", fake_run)
     with client_for(on) as http:
         sign_in(http)
-        page = http.get("/app/you/integrations").text
+        page = http.get("/app/you/integrations/hevy").text
         assert "The first sync runs shortly." in page
         assert 'action="/app/workouts/sync"' in page and "Import a CSV export instead" in page
         r = http.post("/app/workouts/sync", headers=ORIGIN)
-        assert r.headers["location"] == "/app/you/integrations?hevysync=2-1-0#hevy"
+        assert r.headers["location"] == "/app/you/integrations/hevy?hevysync=2-1-0"
         page = follow(http, r)
         assert "Synced with Hevy: 2 new workouts, 1 updated, 0 deleted." in page
         assert "every 15 min; last checked" in page

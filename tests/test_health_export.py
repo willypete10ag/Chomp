@@ -174,13 +174,12 @@ def upload(http, data: bytes, name="export.zip"):
 
 def test_dashboard_import(http, conn, monkeypatch):
     sign_in(http)
-    page = http.get("/app/you/integrations").text
+    page = http.get("/app/you/integrations/health").text
     assert 'id="health"' in page and 'action="/app/activity/import"' in page
     assert 'data-busy="Importing your Health data"' in page  # a spinner while it uploads
     store.add_activity(conn, [("steps", "day", day("2026-10-12"), 9963)])
     r = upload(http, zipped())
-    assert r.headers["location"].startswith("/app/you/integrations?health=")
-    assert r.headers["location"].endswith("#health")
+    assert r.headers["location"].startswith("/app/you/integrations/health?health=")
     page = follow(http, r)
     assert (
         "Imported 4 days of activity and 2 weigh-ins (1 day kept as your phone sent,"
