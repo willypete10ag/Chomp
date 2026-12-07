@@ -91,7 +91,7 @@ def test_import_skips_repeats_and_updates_changes(settings, conn):
     assert logic.weight_out(sets[0]["weight_kg"])["lb"] == 230.0
     assert conn.execute("SELECT count(*) FROM workout_sets").fetchone()[0] == 8
     # Another person's log doesn't see them
-    her = users.add_user(conn, "Sam", "her own long password", "")
+    her = users.add_user(conn, "Sam", "her own long password")
     with closing(db.connect(settings.db_path, her)) as hers:
         assert store.workouts_between(hers, "2026", "2027") == []
         with pytest.raises(store.NotFound):

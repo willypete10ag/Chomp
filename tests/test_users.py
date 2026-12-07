@@ -1,5 +1,6 @@
 """#46: separate users. The migration hands existing data to the owner, each user sees only
-their own log and targets, and the password typed at sign-in decides whose log it is."""
+their own log and targets, and the name and password typed at sign-in decide whose log it
+is (#145)."""
 
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ def public_settings(settings, conn):
 
 
 def add_her(conn) -> int:
-    return users.add_user(conn, "Sam", HER_PASSWORD, PASSWORD)
+    return users.add_user(conn, "Sam", HER_PASSWORD)
 
 
 def as_user(settings, user_id: int):
@@ -88,7 +89,7 @@ def test_migration_gives_existing_data_to_the_owner(tmp_path):
             " VALUES ('x', '{}', '{}', 1)"
         )
     with closing(db.open_db(path, SCHEMA, MIGRATIONS, users.OWNER_ID)) as conn:
-        assert db.schema_version(conn) == 22
+        assert db.schema_version(conn) == 23
         # Rebuilding meals and meal_templates must not cascade into their children
         assert [e.grams for e in store.meal_entries(conn, 7)] == [100]
         assert store.get_template(conn, "usual")[1][0]["grams"] == 50
@@ -123,56 +124,41 @@ def test_a_migration_leaving_broken_references_is_rolled_back(tmp_path):
 # --- users ----------------------------------------------------------------------------------
 
 
-def test_passwords_are_hashed_unique_and_identify_the_user(conn):
+def test_name_and_password_identify_the_user(conn):
     her = add_her(conn)
     stored = conn.execute("SELECT password_hash FROM users WHERE id = ?", (her,)).fetchone()[0]
     assert HER_PASSWORD not in stored and stored.startswith("scrypt$")
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) == her
-    assert users.find_by_password(conn, PASSWORD, PASSWORD) == users.OWNER_ID
-    assert users.find_by_password(conn, "nope nope nope", PASSWORD) is None
-    with pytest.raises(users.UserError, match="someone else"):
-        users.add_user(conn, "Third", PASSWORD, PASSWORD)
-    with pytest.raises(users.UserError, match="someone else"):
-        users.add_user(conn, "Third", HER_PASSWORD, PASSWORD)
-    with pytest.raises(users.UserError, match="already a user"):
-        users.add_user(conn, "sam", "yet another password", PASSWORD)
-    with pytest.raises(users.UserError, match="at least"):
-        users.add_user(conn, "Third", "short", PASSWORD)
+    assert users.authenticate(conn, "Sam", HER_PASSWORD, PASSWORD) == her
+    assert users.authenticate(conn, " sam ", HER_PASSWORD, PASSWORD) == her  # any case
+    assert users.authenticate(conn, "owner", PASSWORD, PASSWORD) == users.OWNER_ID
+    # A password is only good with its own name
+    assert users.authenticate(conn, "owner", HER_PASSWORD, PASSWORD) is None
+    assert users.authenticate(conn, "Sam", PASSWORD, PASSWORD) is None
+    assert users.authenticate(conn, "Nobody", HER_PASSWORD, PASSWORD) is None
+    assert users.authenticate(conn, "owner", "", "") is None  # no AUTH_PASSWORD, no owner
+    # Passwords needn't be unique any more
+    third = users.add_user(conn, "Third", HER_PASSWORD)
+    assert users.authenticate(conn, "third", HER_PASSWORD, PASSWORD) == third
+    with pytest.raises(users.UserError, match="already someone"):
+        users.add_user(conn, "sam", "yet another password")
+    with pytest.raises(users.UserError, match="at least 8"):
+        users.add_user(conn, "Fourth", "short")
 
 
-def test_server_refuses_an_owner_password_another_user_has(settings, conn, monkeypatch):
-    import dataclasses
-
-    from chomp import server
-
-    add_her(conn)
-    assert users.password_clash(conn, PASSWORD) is None
-    assert users.password_clash(conn, HER_PASSWORD) == "Sam"
-    clash = dataclasses.replace(
-        settings,
-        host="0.0.0.0",
-        public_url="https://chomp.example.com",
-        auth_password=HER_PASSWORD,
-        oauth_client_id=CLIENT_ID,
-        oauth_client_secret=CLIENT_SECRET,
-    )
-    monkeypatch.setattr("chomp.config.Settings.from_env", lambda: clash)
-    with pytest.raises(SystemExit, match="Sam's password"):
-        server.main()
-
-
-def test_new_password_signs_the_user_out_everywhere(conn):
+def test_new_password_signs_the_user_out_everywhere_unless_its_their_own(conn):
     her = add_her(conn)
     conn.execute(
         "INSERT INTO web_sessions (token_hash, user_id, expires_at) VALUES ('a', ?, 9e9)", (her,)
     )
     conn.execute("INSERT INTO web_sessions (token_hash, user_id, expires_at) VALUES ('b', 1, 9e9)")
-    users.set_password(conn, her, "a brand new password", PASSWORD)
-    assert users.find_by_password(conn, "a brand new password", PASSWORD) == her
-    assert users.find_by_password(conn, HER_PASSWORD, PASSWORD) is None
+    users.set_password(conn, her, "a brand new password", sign_out=False)
+    assert users.authenticate(conn, "Sam", "a brand new password", PASSWORD) == her
+    assert sorted(r[0] for r in conn.execute("SELECT token_hash FROM web_sessions")) == ["a", "b"]
+    users.set_password(conn, her, "another new password")
+    assert users.authenticate(conn, "Sam", "a brand new password", PASSWORD) is None
     assert [r[0] for r in conn.execute("SELECT token_hash FROM web_sessions")] == ["b"]
     with pytest.raises(users.UserError, match="AUTH_PASSWORD"):
-        users.set_password(conn, users.OWNER_ID, "a brand new password", PASSWORD)
+        users.set_password(conn, users.OWNER_ID, "a brand new password")
 
 
 def test_cli_adds_lists_and_renames_users(settings, conn, monkeypatch, capsys):
@@ -241,12 +227,14 @@ def test_undo_is_per_user(settings, conn):
 # --- sign-in --------------------------------------------------------------------------------
 
 
-def connector_token(http, password: str) -> str:
+def connector_token(http, password: str, name: str = "Sam") -> str:
     verifier, challenge = pkce()
     r = start(http, challenge)
     session = r.headers["location"].split("session=")[1]
     r = http.post(
-        "/consent", data={"session": session, "password": password}, follow_redirects=False
+        "/consent",
+        data={"session": session, "name": name, "password": password},
+        follow_redirects=False,
     )
     code = r.headers["location"].split("code=")[1].split("&")[0]
     tok = http.post(
@@ -305,7 +293,9 @@ def test_connectors_read_and_write_the_signed_in_users_log(public_settings, conn
         assert [m["meal_id"] for m in day["meals"]] == [out["meal"]["meal_id"]]
         # The static bearer and the owner's own sign-in are the owner's log
         assert call_tool(http, BEARER, "server_info", {})["user"] == "owner"
-        mine = call_tool(http, connector_token(http, PASSWORD), "get_day", {"date": "2026-10-07"})
+        mine = call_tool(
+            http, connector_token(http, PASSWORD, "owner"), "get_day", {"date": "2026-10-07"}
+        )
         assert [m["label"] for m in mine["meals"]] == ["mine"]
     with as_user(public_settings, her) as hers:
         assert len(store.meals_between(hers, "2026", "2027")) == 1
@@ -316,13 +306,21 @@ def test_dashboard_shows_the_signed_in_users_log(public_settings, conn):
     eggs = add_food(conn, "Egg, whole", *EGGS)
     store.log_meal(conn, [(eggs, 100)], WHEN, "lunchbox")
     with client_for(public_settings) as http:
-        r = http.post("/app/login", data={"password": HER_PASSWORD, "next": "/app"}, headers=ORIGIN)
+        r = http.post(
+            "/app/login",
+            data={"name": "Sam", "password": HER_PASSWORD, "next": "/app"},
+            headers=ORIGIN,
+        )
         assert r.status_code == 303
         page = http.get("/app?date=2026-10-07").text
         assert "Lunchbox" not in page and "Egg, whole" not in page
         assert "Sam" in http.get("/app/you").text
         http.cookies.clear()
-        r = http.post("/app/login", data={"password": PASSWORD, "next": "/app"}, headers=ORIGIN)
+        r = http.post(
+            "/app/login",
+            data={"name": "owner", "password": PASSWORD, "next": "/app"},
+            headers=ORIGIN,
+        )
         assert r.status_code == 303
         assert "Lunchbox" in http.get("/app?date=2026-10-07").text
     rows = conn.execute("SELECT user_id FROM web_sessions ORDER BY created_at").fetchall()
@@ -332,7 +330,9 @@ def test_dashboard_shows_the_signed_in_users_log(public_settings, conn):
 def test_wrong_password_is_still_refused(public_settings, conn):
     add_her(conn)
     with client_for(public_settings) as http:
-        r = http.post("/app/login", data={"password": "not anyones pw"}, headers=ORIGIN)
+        r = http.post(
+            "/app/login", data={"name": "Sam", "password": "not anyones pw"}, headers=ORIGIN
+        )
         assert r.status_code == 401
 
 

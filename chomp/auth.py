@@ -2,8 +2,9 @@
 bearer token, both checked by the MCP SDK's bearer middleware on /mcp.
 
 OAuth: one pre-registered client (shared by Claude and ChatGPT), PKCE S256 (enforced by the SDK),
-a password-protected consent page instead of a user login, and refresh-token rotation.
-Users (#46): the password typed on the consent page says whose log the connector gets
+a consent page where the person signs in with their name and password (#145), and refresh-token
+rotation with a grace period, so a retried refresh doesn't disconnect the connector.
+Users (#46): the name and password typed on the consent page say whose log the connector gets
 (chomp/users.py); every token carries that user as its subject. The static bearer token is
 the owner's.
 Issued tokens are stored hashed in SQLite (migration 0003) so a restart doesn't sign connectors
@@ -44,16 +45,20 @@ from chomp.config import Settings
 log = logging.getLogger("chomp.auth")
 
 SCOPE = "chomp"
-ACCESS_TTL_S = 3600
-REFRESH_TTL_S = 90 * 86400  # rotation resets it, so only 90 idle days force a new sign-in
+ACCESS_TTL_S = 86400
+REFRESH_TTL_S = 365 * 86400  # each refresh starts it again: only a year unused signs out
+# A refresh token that has been swapped for a new one keeps working this long, so a refresh
+# whose answer got lost (and is retried with the old token) doesn't disconnect (#145).
+REFRESH_GRACE_S = 86400
 CODE_TTL_S = 300
 CONSENT_TTL_S = 600
 MAX_PENDING = 20
-# Consent-page lockout: after this many wrong passwords within the window, refuse every
-# attempt until the window passes. One global counter covers every user: a household's worth.
+# Sign-in lockout: after this many wrong passwords for one name within the window, refuse
+# that name until the window passes. Other people can still sign in (#145).
 MAX_FAILURES = 5
 LOCKOUT_S = 900
-MIN_PASSWORD_LEN = users.MIN_PASSWORD_LEN
+UNKNOWN_NAME = ""  # the lockout key every name that isn't a user shares
+MIN_OWNER_PASSWORD_LEN = 12
 MIN_SECRET_LEN = 32
 CONNECTOR_CALLBACKS = (
     "https://claude.ai/api/mcp/auth_callback",
@@ -92,8 +97,8 @@ def check_settings(settings: Settings) -> bool:
     if url.scheme != "https" or not url.hostname or url.path not in ("", "/"):
         raise AuthConfigError("PUBLIC_URL must be https://<hostname> with no path")
     problems = []
-    if len(settings.auth_password) < MIN_PASSWORD_LEN:
-        problems.append(f"AUTH_PASSWORD must be at least {MIN_PASSWORD_LEN} characters")
+    if len(settings.auth_password) < MIN_OWNER_PASSWORD_LEN:
+        problems.append(f"AUTH_PASSWORD must be at least {MIN_OWNER_PASSWORD_LEN} characters")
     if not settings.oauth_client_id:
         problems.append("OAUTH_CLIENT_ID is required")
     if len(settings.oauth_client_secret) < MIN_SECRET_LEN:
@@ -141,7 +146,7 @@ class ChompAuthProvider:
         self.consent_base = f"{settings.public_url}/consent"
         self.pending: dict[str, tuple[float, AuthorizationParams]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
-        self.failures: list[float] = []
+        self.failures: dict[str, list[float]] = {}
 
     def _connect(self):
         return closing(db.connect(self.db_path))
@@ -175,17 +180,28 @@ class ChompAuthProvider:
             return None
         return item[1]
 
-    def locked_out(self) -> bool:
-        cutoff = time.time() - LOCKOUT_S
-        self.failures = [t for t in self.failures if t > cutoff]
-        return len(self.failures) >= MAX_FAILURES
-
-    def check_password(self, password: str) -> int | None:
-        """The id of the user with this password, or None (and a strike towards lockout)."""
+    def _lock_key(self, name: str) -> str:
+        """The lockout counter a name counts against: a real user's own, or one shared by every
+        name that isn't a user, so made-up names can't crowd real users' lockouts out."""
+        key = " ".join(name.split()).casefold()
         with self._connect() as conn:
-            user_id = users.find_by_password(conn, password, self.password)
+            known = conn.execute("SELECT 1 FROM users WHERE name = ?", (key,)).fetchone()
+        return key if known else UNKNOWN_NAME
+
+    def locked_out(self, name: str) -> bool:
+        """Whether this name has had too many wrong passwords lately."""
+        cutoff = time.time() - LOCKOUT_S
+        recent = {k: [t for t in times if t > cutoff] for k, times in self.failures.items()}
+        self.failures = {k: times for k, times in recent.items() if times}
+        return len(self.failures.get(self._lock_key(name), ())) >= MAX_FAILURES
+
+    def check_password(self, name: str, password: str) -> int | None:
+        """The id of the user with this name and password, or None (and a strike against the
+        name towards lockout)."""
+        with self._connect() as conn:
+            user_id = users.authenticate(conn, name, password, self.password)
         if user_id is None:
-            self.failures.append(time.time())
+            self.failures.setdefault(self._lock_key(name), []).append(time.time())
         return user_id
 
     def approve(self, session: str, user_id: int) -> str | None:
@@ -226,7 +242,10 @@ class ChompAuthProvider:
         scopes: list[str],
         resource: str | None,
         grant_id: str,
+        used_refresh: str | None = None,
     ) -> OAuthToken:
+        """New access and refresh tokens for a grant. The refresh token they replace (if any)
+        keeps working for REFRESH_GRACE_S; older tokens just run out."""
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         now = int(time.time())
         rows = [
@@ -236,7 +255,12 @@ class ChompAuthProvider:
              now + REFRESH_TTL_S),
         ]  # fmt: skip
         with self._connect() as conn, db.transaction(conn):
-            conn.execute("DELETE FROM oauth_tokens WHERE grant_id = ?", (grant_id,))
+            if used_refresh is not None:
+                conn.execute(
+                    "UPDATE oauth_tokens SET expires_at = min(expires_at, ?)"
+                    " WHERE token_hash = ? AND kind = 'refresh'",
+                    (now + REFRESH_GRACE_S, _hash(used_refresh)),
+                )
             conn.execute("DELETE FROM oauth_tokens WHERE expires_at < ?", (now,))
             conn.executemany(
                 "INSERT INTO oauth_tokens"
@@ -301,13 +325,15 @@ class ChompAuthProvider:
         user_id = row["user_id"] if row else user_id_of(refresh_token.subject)
         if user_id is None:
             raise ValueError("refresh token has no user")
-        # _issue replaces every token in the grant, so the old refresh token stops working.
+        # The old refresh token keeps working for a grace period (a retried refresh still
+        # succeeds), then runs out.
         return self._issue(
             client.client_id,
             user_id,
             scopes or refresh_token.scopes,
             refresh_token.resource,
             grant_id,
+            used_refresh=refresh_token.token,
         )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
@@ -346,27 +372,34 @@ CONSENT_PAGE = """<!doctype html><meta charset="utf-8">
 <title>Connect to Chomp</title>
 <body style="font-family:system-ui;max-width:28rem;margin:3rem auto;padding:0 1rem">
 <h1>Connect to Chomp</h1>
-<p>This connector is asking to read and write your meal log. Your password decides
-whose log it gets.<br>
+<p>This connector is asking to read and write your meal log. Sign in with your Chomp name
+and password, the ones you use on the dashboard.<br>
 After you allow it, you'll return to <b>{redirect}</b>.</p>
 {error}
 <form method="post" action="/consent">
 <input type="hidden" name="session" value="{session}">
-<p><label>Your Chomp password<br><input type="password" name="password" autofocus
+<p><label>Name<br><input name="name" value="{name}" autofocus autocomplete="username"
+ autocapitalize="none" style="width:100%;padding:.5rem"></label></p>
+<p><label>Password<br><input type="password" name="password"
  autocomplete="current-password" style="width:100%;padding:.5rem"></label></p>
 <button type="submit" style="padding:.5rem 1.5rem">Allow</button>
 </form></body>"""
 EXPIRED = "This sign-in expired or is unknown. Start again from your connector settings."
-LOCKED = "Too many wrong passwords. Wait 15 minutes, then start again from your connector."
+LOCKED = (
+    "Too many wrong passwords for that name. Wait 15 minutes, then start again from your connector."
+)
 NO_STORE = {"Cache-Control": "no-store", "X-Frame-Options": "DENY"}
 
 
 def add_consent_route(server: MCPServer, provider: ChompAuthProvider) -> None:
-    def page(session: str, params: AuthorizationParams, error: str = "") -> HTMLResponse:
+    def page(
+        session: str, params: AuthorizationParams, error: str = "", name: str = ""
+    ) -> HTMLResponse:
         return HTMLResponse(
             CONSENT_PAGE.format(
                 redirect=html.escape(urlsplit(str(params.redirect_uri)).netloc),
                 session=html.escape(session),
+                name=html.escape(name),
                 error=f'<p style="color:#b00">{html.escape(error)}</p>' if error else "",
             ),
             headers=NO_STORE,
@@ -382,16 +415,17 @@ def add_consent_route(server: MCPServer, provider: ChompAuthProvider) -> None:
         params = provider.pending_params(session)
         if params is None:
             return HTMLResponse(EXPIRED, status_code=400, headers=NO_STORE)
-        if provider.locked_out():
-            return HTMLResponse(LOCKED, status_code=429, headers=NO_STORE)
         if request.method == "GET":
             return page(session, params)
-        user_id = provider.check_password(str(form.get("password", "")))
+        name = str(form.get("name", ""))[:100]
+        if provider.locked_out(name):
+            return HTMLResponse(LOCKED, status_code=429, headers=NO_STORE)
+        user_id = provider.check_password(name, str(form.get("password", "")))
         if user_id is None:
-            log.warning("consent: wrong password")
-            if provider.locked_out():
+            log.warning("consent: wrong name or password")
+            if provider.locked_out(name):
                 return HTMLResponse(LOCKED, status_code=429, headers=NO_STORE)
-            return page(session, params, "Wrong password.")
+            return page(session, params, "Wrong name or password.", name)
         redirect = provider.approve(session, user_id)
         if redirect is None:
             return HTMLResponse(EXPIRED, status_code=400, headers=NO_STORE)

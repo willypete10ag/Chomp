@@ -1,11 +1,10 @@
 """The people who keep a log in Chomp (#46).
 
 User 1 is the owner: everything logged before users existed is theirs, and they sign in with
-AUTH_PASSWORD from the environment. Everyone else is added by the owner, on the dashboard's
-People page (#109) or with `chomp user add`, and has their own password, stored as a salted
-scrypt hash. From the dashboard the owner never sees it: adding someone makes a one-time
-invite link, and opening it lets them pick their password. A password alone says who is signing in,
-so no two users may share one; the consent and dashboard sign-in pages stay a single box.
+their name and AUTH_PASSWORD from the environment. Everyone else is added by the owner, on the
+dashboard's People page or with `chomp user add`, with a name and a starter password, stored as
+a salted scrypt hash. They can change it on their You page. Sign-in (dashboard and the
+connector's consent page) takes a name and a password (#145).
 """
 
 from __future__ import annotations
@@ -14,16 +13,13 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
-import time
 
 from chomp import store
 from chomp.db import transaction
 
 OWNER_ID = 1
-MIN_PASSWORD_LEN = 12
+MIN_PASSWORD_LEN = 8  # people's own; AUTH_PASSWORD needs more (auth.MIN_OWNER_PASSWORD_LEN)
 NAME_MAX = 40
-INVITE_TTL_S = 7 * 86400
-INVITE_PREFIX = "chomp_invite_"
 # scrypt cost: ~16 MiB and a few tens of ms per check, fine for a handful of users
 _N, _R, _P = 2**14, 8, 1
 
@@ -56,28 +52,26 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(got.hex(), key)
 
 
-def find_by_password(conn: sqlite3.Connection, password: str, owner_password: str) -> int | None:
-    """The id of the user whose password this is, or None."""
-    if owner_password and hmac.compare_digest(password.encode(), owner_password.encode()):
-        return OWNER_ID
-    rows = conn.execute(
-        "SELECT id, password_hash FROM users WHERE password_hash IS NOT NULL ORDER BY id"
-    ).fetchall()
-    for row in rows:
-        if verify_password(password, row["password_hash"]):
-            return row["id"]
-    return None
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 
-def password_clash(conn: sqlite3.Connection, owner_password: str) -> str | None:
-    """The name of a user whose password is also AUTH_PASSWORD, if any. That password would
-    sign them in as the owner, so the server refuses to start until one of them changes."""
-    rows = conn.execute(
-        "SELECT name, password_hash FROM users WHERE password_hash IS NOT NULL ORDER BY id"
-    ).fetchall()
-    for row in rows:
-        if owner_password and verify_password(owner_password, row["password_hash"]):
-            return row["name"]
+def authenticate(
+    conn: sqlite3.Connection, name: str, password: str, owner_password: str
+) -> int | None:
+    """The id of the user with this name (any case) and password, or None."""
+    row = conn.execute(
+        "SELECT id, password_hash FROM users WHERE name = ?", (" ".join(name.split()),)
+    ).fetchone()
+    if row is None:
+        verify_password(password, _DUMMY_HASH)  # take as long as a real check
+        return None
+    if row["id"] == OWNER_ID:
+        ok = bool(owner_password) and hmac.compare_digest(
+            password.encode(), owner_password.encode()
+        )
+        return OWNER_ID if ok else None
+    if row["password_hash"] and verify_password(password, row["password_hash"]):
+        return row["id"]
     return None
 
 
@@ -87,12 +81,10 @@ def name_of(conn: sqlite3.Connection, user_id: int) -> str | None:
 
 
 def list_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Every user with how many meals they have logged, whether they have a password yet,
-    and when their open invite (if any) expires."""
+    """Every user with how many meals they have logged and whether they have a password."""
     return conn.execute(
         "SELECT u.id, u.name, u.created_at, u.password_hash IS NOT NULL AS has_password,"
-        " (SELECT count(*) FROM meals m WHERE m.user_id = u.id) AS meals,"
-        " (SELECT expires_at FROM user_invites i WHERE i.user_id = u.id) AS invite_expires"
+        " (SELECT count(*) FROM meals m WHERE m.user_id = u.id) AS meals"
         " FROM users u ORDER BY u.id"
     ).fetchall()
 
@@ -116,23 +108,17 @@ def _clean_name(name: str) -> str:
     return name
 
 
-def _check_password(
-    conn: sqlite3.Connection, password: str, owner_password: str, user_id: int | None
-) -> None:
+def _check_password(password: str) -> None:
     if len(password) < MIN_PASSWORD_LEN:
         raise UserError(f"a password needs at least {MIN_PASSWORD_LEN} characters")
-    other = find_by_password(conn, password, owner_password)
-    if other is not None and other != user_id:
-        # Sign-in identifies people by password alone, so it must be unique
-        raise UserError("someone else already uses that password; pick another")
 
 
-def add_user(conn: sqlite3.Connection, name: str, password: str, owner_password: str) -> int:
+def add_user(conn: sqlite3.Connection, name: str, password: str) -> int:
     name = _clean_name(name)
-    _check_password(conn, password, owner_password, None)
+    _check_password(password)
     with transaction(conn):
         if conn.execute("SELECT 1 FROM users WHERE name = ?", (name,)).fetchone():
-            raise UserError(f"there is already a user named {name!r}")
+            raise UserError(f"there is already someone named {name!r}")
         return conn.execute(
             "INSERT INTO users (name, password_hash) VALUES (?, ?)",
             (name, hash_password(password)),
@@ -140,18 +126,21 @@ def add_user(conn: sqlite3.Connection, name: str, password: str, owner_password:
 
 
 def set_password(
-    conn: sqlite3.Connection, user_id: int, password: str, owner_password: str
+    conn: sqlite3.Connection, user_id: int, password: str, *, sign_out: bool = True
 ) -> None:
-    """Change a user's password and sign them out everywhere (dashboard and connectors)."""
+    """Change a user's password. With sign_out (the owner resetting it, or the command line)
+    it also signs them out everywhere, dashboard and connectors; changing your own keeps you
+    signed in."""
     if user_id == OWNER_ID:
         raise UserError("the owner's password is AUTH_PASSWORD in .env; change it there")
-    _check_password(conn, password, owner_password, user_id)
+    _check_password(password)
     with transaction(conn):
         conn.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), user_id)
         )
-        conn.execute("DELETE FROM web_sessions WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM oauth_tokens WHERE user_id = ?", (user_id,))
+        if sign_out:
+            conn.execute("DELETE FROM web_sessions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM oauth_tokens WHERE user_id = ?", (user_id,))
 
 
 def rename(conn: sqlite3.Connection, user_id: int, name: str) -> None:
@@ -161,60 +150,8 @@ def rename(conn: sqlite3.Connection, user_id: int, name: str) -> None:
             "SELECT 1 FROM users WHERE name = ? AND id != ?", (name, user_id)
         ).fetchone()
         if clash:
-            raise UserError(f"there is already a user named {name!r}")
+            raise UserError(f"there is already someone named {name!r}")
         conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, user_id))
-
-
-def add_person(conn: sqlite3.Connection, name: str) -> int:
-    """Add someone with no password yet (#109); an invite link lets them pick one."""
-    name = _clean_name(name)
-    with transaction(conn):
-        if conn.execute("SELECT 1 FROM users WHERE name = ?", (name,)).fetchone():
-            raise UserError(f"there is already a user named {name!r}")
-        return conn.execute("INSERT INTO users (name) VALUES (?)", (name,)).lastrowid
-
-
-def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def new_invite(conn: sqlite3.Connection, user_id: int, now: float | None = None) -> str:
-    """A one-time invite token for someone (not the owner), replacing any earlier one. Their
-    current password, if any, keeps working until the link is used."""
-    if user_id == OWNER_ID:
-        raise UserError("the owner's password is AUTH_PASSWORD in .env; change it there")
-    token = INVITE_PREFIX + secrets.token_urlsafe(32)
-    expires = int(now if now is not None else time.time()) + INVITE_TTL_S
-    with transaction(conn):
-        conn.execute(
-            "INSERT INTO user_invites (user_id, token_hash, expires_at) VALUES (?, ?, ?)"
-            " ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash,"
-            " expires_at = excluded.expires_at, created_at = datetime('now')",
-            (user_id, _token_hash(token), expires),
-        )
-    return token
-
-
-def invite_user(conn: sqlite3.Connection, token: str, now: float | None = None) -> int | None:
-    """Whose invite this is, or None when it is unknown, used or expired."""
-    if not token.startswith(INVITE_PREFIX):
-        return None
-    row = conn.execute(
-        "SELECT user_id FROM user_invites WHERE token_hash = ? AND expires_at > ?",
-        (_token_hash(token), int(now if now is not None else time.time())),
-    ).fetchone()
-    return row["user_id"] if row else None
-
-
-def accept_invite(conn: sqlite3.Connection, token: str, password: str, owner_password: str) -> int:
-    """Set the invited person's password and use up the link. Returns their id."""
-    with transaction(conn):
-        user_id = invite_user(conn, token)
-        if user_id is None:
-            raise UserError("this invite link has expired or was already used")
-        set_password(conn, user_id, password, owner_password)
-        conn.execute("DELETE FROM user_invites WHERE user_id = ?", (user_id,))
-    return user_id
 
 
 def remove_user(conn: sqlite3.Connection, user_id: int) -> None:

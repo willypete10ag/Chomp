@@ -30,3 +30,5 @@ commit when a migration changes the design.
 | `0019_hevy_sync.sql` | `workouts.hevy_id` (Hevy's workout id, unique per person) and `hevy_sync`: each person's Hevy API sync cursor and last result (#113) |
 | `0020_people.sql` | `user_invites` (hashed one-time invite links), `hevy_keys` (each person's Hevy API key) and `app_settings` (the shared Shortcut's link) (#109) |
 | `0021_gym_goal.sql` | `targets.gym_days_goal`: each person's weekly gym-day goal (1-7), tracked on Training, Today and `get_workouts` |
+| `0022_serving_only.sql` | Foods with no gram weight (`serving_only`), logged in servings (#141) |
+| `0023_no_invites.sql` | Drops `user_invites`: the owner adds people with a name and starter password (#145) |

@@ -8,6 +8,7 @@ import base64
 import dataclasses
 import hashlib
 import secrets
+import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -87,7 +88,7 @@ def start(http, challenge, client_id=CLIENT_ID):
     return r
 
 
-def consent(http, challenge, password=PASSWORD):
+def consent(http, challenge, password=PASSWORD, name="owner"):
     r = start(http, challenge)
     assert r.status_code == 302, r.text
     loc = urlparse(r.headers["location"])
@@ -96,11 +97,14 @@ def consent(http, challenge, password=PASSWORD):
     page = http.get(f"/consent?session={session}")
     assert (
         page.status_code == 200
-        and "Chomp password" in page.text
+        and 'name="name"' in page.text
+        and 'name="password"' in page.text
         and urlparse(CALLBACK).netloc in page.text
     )
     return http.post(
-        "/consent", data={"session": session, "password": password}, follow_redirects=False
+        "/consent",
+        data={"session": session, "name": name, "password": password},
+        follow_redirects=False,
     )
 
 
@@ -183,9 +187,32 @@ def test_full_oauth_flow_with_refresh_rotation(http, monkeypatch, callback):
     new = new.json()
     assert new["refresh_token"] != tok["refresh_token"]
     assert mcp(http, new["access_token"]).status_code == 200
-    # Rotation retires the whole old pair.
+    assert new["expires_in"] == auth.ACCESS_TTL_S == 86400
+
+
+def test_a_retried_refresh_still_works_then_the_old_token_runs_out(public_settings, http):
+    """#145: a refresh whose answer got lost is retried with the old refresh token. That must
+    not disconnect the connector, so the old token keeps working for a grace period."""
+    tok = sign_in(http)
+    first = refresh(http, tok["refresh_token"]).json()
+    again = refresh(http, tok["refresh_token"])  # the retry
+    assert again.status_code == 200, again.text
+    again = again.json()
+    for t in (first, again):
+        assert mcp(http, t["access_token"]).status_code == 200
+        assert refresh(http, t["refresh_token"]).status_code == 200
+    old = hashlib.sha256(tok["refresh_token"].encode()).hexdigest()
+    with db.connect(public_settings.db_path) as conn:
+        (expires,) = conn.execute(
+            "SELECT expires_at FROM oauth_tokens WHERE token_hash = ?", (old,)
+        ).fetchone()
+        assert expires <= time.time() + auth.REFRESH_GRACE_S + 5
+        newest = conn.execute(
+            "SELECT max(expires_at) FROM oauth_tokens WHERE kind = 'refresh'"
+        ).fetchone()[0]
+        assert newest > time.time() + 364 * 86400  # a year from the latest refresh
+        conn.execute("UPDATE oauth_tokens SET expires_at = 1 WHERE token_hash = ?", (old,))
     assert refresh(http, tok["refresh_token"]).json()["error"] == "invalid_grant"
-    assert mcp(http, tok["access_token"]).status_code == 401
 
 
 def test_tokens_survive_a_restart_and_are_stored_hashed(public_settings, http):
@@ -280,12 +307,12 @@ def test_wrong_passwords_lock_the_consent_page(http):
     _verifier, challenge = pkce()
     for _ in range(auth.MAX_FAILURES - 1):
         r = consent(http, challenge, password="wrong password!")
-        assert r.status_code == 200 and "Wrong password" in r.text
+        assert r.status_code == 200 and "Wrong name or password" in r.text
     r = consent(http, challenge, password="wrong password!")
     assert r.status_code == 429
     r = start(http, challenge)
     session = parse_qs(urlparse(r.headers["location"]).query)["session"][0]
-    r = http.post("/consent", data={"session": session, "password": PASSWORD})
+    r = http.post("/consent", data={"session": session, "name": "owner", "password": PASSWORD})
     assert r.status_code == 429  # even the right password waits out the lockout
 
 
