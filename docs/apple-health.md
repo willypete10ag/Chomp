@@ -8,7 +8,7 @@ or the steps after your last run before midnight, are filled in the next time it
 
 **The quick way: Connect iPhone.** Once someone has shared the Shortcut (see "Share the
 Shortcut" below), each person signs in (the full walk-through is
-[Add another person, part 4](people.md#part-4-them-connect-their-iphone-on-their-iphone)), goes to **You › Integrations › Apple Health** and taps
+[Add another person, part 4](people.md#part-4-them-connect-their-iphone-on-their-iphone)), goes to **You › Apple Health** (under Integrations) and taps
 **Connect iPhone**. Chomp shows their token once with a **Copy** button and a link to the
 Shortcut: they add it, paste the token when it asks, run it once to allow Health access, and
 set up the automation ("Then make it run by itself" under "Building it by hand"; iPhone doesn't share automations).
@@ -121,7 +121,7 @@ from a shared link). In Shortcuts, tap the Shortcut itself to open the editor, t
    different action than its field.
 
 If you shared the Shortcut, share it again after this (the same steps as before, and paste
-the new link on the Integrations page), so the next person gets the new version.
+the new link on the Apple Health page under Integrations), so the next person gets the new version.
 
 **Share the Shortcut** (once, so nobody else builds it by hand): Shortcuts can leave your
 token out of a shared copy and ask each person for theirs when they add it. The tap-by-tap
@@ -136,7 +136,7 @@ so weigh-ins keep their times.
 
 **Your history.** The Shortcut sends the last week; for everything before, Health exports it all.
 In the Health app: tap your picture > *Export All Health Data* > *Save to Files*. Then on the
-dashboard, go to **You › Integrations › Apple Health** and pick `export.zip`. Past
+dashboard, go to **You › Apple Health** (under Integrations) and pick `export.zip`. Past
 weigh-ins and each day's steps, energy, exercise and distance come in; days the
 phone already sent stay as it sent them. Health lists the iPhone's and the Watch's samples
 separately, so each imported day keeps its larger source's total (Health's own figure for a

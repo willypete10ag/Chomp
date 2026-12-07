@@ -26,8 +26,8 @@ def test_empty_page_points_to_the_import(http):
     sign_in(http)
     page = http.get("/app/progress/training").text
     assert 'href="/app/progress/training" aria-current=page>Training<' in page
-    assert "No workouts yet." in page and 'href="/app/you/integrations#hevy"' in page
-    page = http.get("/app/you/integrations").text
+    assert "No workouts yet." in page and 'href="/app/you/integrations/hevy"' in page
+    page = http.get("/app/you/integrations/hevy").text
     assert 'id="hevy"' in page and 'action="/app/workouts/import"' in page
     assert 'enctype="multipart/form-data"' in page
 
@@ -35,7 +35,7 @@ def test_empty_page_points_to_the_import(http):
 def test_import_list_and_workout_page(http, conn):
     sign_in(http)
     r = upload(http, CSV)
-    assert r.headers["location"].startswith("/app/you/integrations?hevy=")
+    assert r.headers["location"].startswith("/app/you/integrations/hevy?hevy=")
     page = follow(http, r)
     assert "Imported 2 new workouts." in page
     assert 'href="/app/progress/training?days=365">See it' in page

@@ -43,8 +43,8 @@ Shortcuts to ask for that box when someone adds it. Your token stays out of the 
    Text action's box and type the question `Paste your Chomp token`. Tap Done.
 7. **Copy the link.** Go back to the list of Shortcuts, press and hold **Send to Chomp**, and
    tap **Share › Copy iCloud Link**.
-8. **Save the link in Chomp.** On the dashboard, signed in as you: **You › Integrations**.
-   In the **Apple Health** box, open **Share your Shortcut**, paste the link and tap **Save
+8. **Save the link in Chomp.** On the dashboard, signed in as you: **You › Apple Health**
+   (under Integrations). Open **Share your Shortcut**, paste the link and tap **Save
    link**.
 
 Can't find Import Questions in step 6? Then in the Text box, replace your token with
@@ -74,7 +74,7 @@ they sign in once more there. After that it stays signed in.
 
 Everything here happens on one page of the dashboard and then in Shortcuts.
 
-1. On the dashboard: **You › Integrations**. In the **Apple Health** box, tap **Connect
+1. On the dashboard: **You › Apple Health** (under Integrations), tap **Connect
    iPhone**.
 2. Their token appears, with a **Copy** button and a short numbered list under it. Tap
    **Copy**. Stay on this page: the token shows only now.
@@ -91,7 +91,7 @@ Everything here happens on one page of the dashboard and then in Shortcuts.
    choose **Run Immediately**, tap Next and pick **Send to Chomp**. iPhone can't share
    automations, so this step is always done by hand.
 
-Left the page before copying the token? Tap **Replace token** in the same box to get a new
+Left the page before copying the token? Tap **Replace token** on the same page to get a new
 one; the link comes back with it.
 
 Don't change the Shortcut's actions to name their own phone or watch. It reads all of
@@ -103,7 +103,7 @@ The Shortcut sends the last week each time it runs, from now on. For everything 
 
 1. In the **Health** app, tap their picture (top right) › **Export All Health Data** ›
    **Export**, then **Save to Files**. It takes a minute or two.
-2. On the dashboard: **You › Integrations**. In the **Apple Health** box, open **Import your
+2. On the dashboard: **You › Apple Health** (under Integrations), open **Import your
    history (export.zip)**, tap the file button and pick `export.zip`, then **Import**.
 
 Past weigh-ins and each day's steps, energy, exercise and distance appear under
@@ -117,21 +117,21 @@ Hevy's API only works with Hevy Pro, and each key only sees its own account. So:
 
 - **With Hevy Pro:** on hevy.com, open
   [hevy.com/settings?developer](https://hevy.com/settings?developer) and make an API key. On
-  the dashboard: **You › Integrations**, in the **Hevy** box paste it and tap **Save and
+  the dashboard: **You › Hevy** (under Integrations), paste it and tap **Save and
   sync**. Workouts now come in by themselves every 15 minutes.
 - **Without Pro:** in the Hevy app, **Profile › Settings › Export & Import Data › Export
-  Workouts**. On the dashboard: **You › Integrations**, in the **Hevy** box open **No Hevy
+  Workouts**. On the dashboard: **You › Hevy** (under Integrations), open **No Hevy
   Pro? Import a CSV export** and pick the file. Repeat whenever they want Chomp up to date.
 
 ## Part 7. Them: Claude (optional)
 
 To log meals by chatting, they add Chomp in **their own** Claude account. Everything they need
-is on the dashboard: **You › Integrations**, in the **Claude** box, with Copy buttons.
+is on the dashboard: **You › Claude** (under Integrations), with Copy buttons.
 
 1. In Claude (web or desktop): **Customize › Connectors › Add custom connector**.
-2. Name: `Chomp`. URL: the **Address** from the Claude box.
+2. Name: `Chomp`. URL: the **Address** from that page.
 3. **Advanced settings**: paste the **OAuth Client ID** and **OAuth Client Secret** from the
-   Claude box.
+   same page.
 4. **Add**, then **Connect**. On the "Connect to Chomp" page they type their name and
    password, and tap **Allow**.
 

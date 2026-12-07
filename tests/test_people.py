@@ -114,7 +114,7 @@ def test_integrations_show_what_claude_needs(public_settings, conn):
     users.add_user(conn, "Sam", HER_PASSWORD)
     with client_for(public_settings) as her:
         her_sign_in(her)
-        page = her.get("/app/you/integrations").text
+        page = her.get("/app/you/integrations/claude").text
         assert f'value="{public_settings.public_url}/mcp"' in page
         assert f'value="{public_settings.oauth_client_id}"' in page
         assert f'value="{public_settings.oauth_client_secret}"' in page
@@ -166,7 +166,7 @@ def test_rename_and_remove(public_settings, owner, conn):
 
 
 def test_connect_iphone_makes_a_token_shown_once(public_settings, owner, conn):
-    page = owner.get("/app/you/integrations").text
+    page = owner.get("/app/you/integrations/health").text
     assert 'action="/app/you/integrations/ingest-token"' in page and "Connect iPhone" in page
     assert "Share your Shortcut" in page  # the owner's
     page = owner.post("/app/you/integrations/ingest-token", headers=ORIGIN).text
@@ -178,7 +178,7 @@ def test_connect_iphone_makes_a_token_shown_once(public_settings, owner, conn):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert r.status_code == 200
-    page = owner.get("/app/you/integrations").text
+    page = owner.get("/app/you/integrations/health").text
     assert token not in page and "Replace token" in page
     assert owner.post("/app/you/integrations/ingest-token").status_code == 403
 
@@ -191,7 +191,7 @@ def test_connect_iphone_makes_a_token_shown_once(public_settings, owner, conn):
     sam = users.add_user(conn, "Sam", HER_PASSWORD)
     with client_for(public_settings) as her:
         her_sign_in(her)
-        page = her.get("/app/you/integrations").text
+        page = her.get("/app/you/integrations/health").text
         assert "Share your Shortcut" not in page
         page = her.post("/app/you/integrations/ingest-token", headers=ORIGIN).text
         assert f'href="{LINK}"' in page and "Add Shortcut" in page
@@ -218,7 +218,7 @@ def test_each_person_syncs_with_their_own_hevy_key(public_settings, conn, monkey
     assert hevy_sync.key_for(conn, s, sam) == ""
     with client_for(s) as her:
         her_sign_in(her)
-        page = her.get("/app/you/integrations").text
+        page = her.get("/app/you/integrations/hevy").text
         assert "Sync now" not in page and 'name="key"' in page
         r = her.post("/app/you/integrations/hevy-key", data={"key": "no spaces!"}, headers=ORIGIN)
         assert "problem=hevy_key_bad" in r.headers["location"]
