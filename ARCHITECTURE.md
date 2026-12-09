@@ -92,7 +92,7 @@ connector's progress too; Your day tiles for steps (against the step goal or the
 average), exercise, weight (the latest up to that day and the trend's change over the week,
 `logic.week_change`) and training (that day's workout or when the last one was), each opening
 its Progress screen or, with no data, where it comes from; meals led by their time, with a …
-that opens the meal sheet (`/app/meals/{id}`: add food to it, rename or change its time,
+that opens the meal sheet (`/app/meals/{id}`: add food to it, change each food's amount (a link to its entry sheet), rename or change its time,
 combine, save it as a saved meal via POST `/app/meals/{id}/save`, delete); tapping an entry
 opens its edit sheet (`/app/entries/{id}`: amount by slider, servings or grams with a live
 preview, move to another meal, open the food, delete with Undo); swiping an entry right shows Delete (no asking, Undo brings it back) and holding it opens the sheet. Today reloads itself when it

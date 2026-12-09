@@ -123,6 +123,16 @@ def test_entry_sheet_is_a_fragment_or_a_page(http, logged):
     assert http.get("/app/entries/9999").status_code == 404
 
 
+def test_meal_sheet_links_each_food_to_its_amount_editor(http, conn, logged):
+    _, _, entries = logged
+    meal = entries[0].meal_id
+    sign_in(http)
+    sheet = http.get(f"/app/meals/{meal}", params={"part": "1"}).text
+    for x in store.meal_entries(conn, meal):
+        assert f'href="/app/entries/{x.id}" data-sheet' in sheet
+        assert f"Change the amount of {x.name}" in sheet
+
+
 def test_save_a_logged_meal_as_a_saved_meal(http, conn, logged):
     _, _, entries = logged
     meal = entries[0].meal_id

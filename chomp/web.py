@@ -4196,8 +4196,9 @@ def add_routes(
 
     @route(PREFIX + "/meals/{meal_id:int}", methods=["GET"])
     async def meal_view(request: Request) -> Response:
-        """A meal's … sheet (#105): add food to it, rename it or change its time, combine it
-        with another meal, save it as a saved meal, or delete it (with Undo)."""
+        """A meal's … sheet (#105): add food to it, change a food's amount, rename it or
+        change its time, combine it with another meal, save it as a saved meal, or delete it
+        (with Undo)."""
         if not signed_in(request):
             return to_login(request)
         with connect(request) as conn:
@@ -4233,6 +4234,19 @@ def add_routes(
                 "kcal",
                 "Add food to this meal",
                 data_sheet="",
+            ),
+            # Each food's own edit sheet (amount in grams or servings, move, delete), also
+            # opened by tapping its row on Today
+            *(
+                item(
+                    f"{PREFIX}/entries/{x.id}",
+                    "scale",
+                    "fat",
+                    f"Change the amount of {x.name}",
+                    entry_amount(x),
+                    data_sheet="",
+                )
+                for x in entries
             ),
             option(
                 "pencil",
