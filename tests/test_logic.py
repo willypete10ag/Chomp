@@ -479,3 +479,65 @@ def test_last_time_finds_the_newest_workout_with_the_exercise():
     assert (last.best["weight_kg"], last.best["reps"]) == (85, 3)
     assert last.volume_kg == pytest.approx(80 * 5 + 85 * 3)
     assert logic.last_time(earlier, "Curl") is None
+
+
+# Day score (#150)
+GOALS = {"kcal": 2300, "protein_g": 200, "carbs_g": 229, "fat_g": 65}
+
+
+def test_kcal_points_curve():
+    assert logic.kcal_points(2300, 2300) == 50
+    for off, pts in ((100, 48), (200, 42), (300, 32), (400, 18), (500, 0), (900, 0)):
+        assert round(logic.kcal_points(2300 + off, 2300)) == pts
+        assert round(logic.kcal_points(2300 - off, 2300)) == pts  # over and under alike
+
+
+def test_protein_points_floor_and_bonus():
+    lb = 165.0
+    assert logic.protein_marks(lb, 200) == (165.0, 198.0)
+    assert logic.protein_points(165, lb, 200) == 25  # 1x body weight
+    assert logic.protein_points(198, lb, 200) == 30  # 1.2x: the bonus
+    assert logic.protein_points(260, lb, 200) == 30  # past it costs nothing
+    assert logic.protein_points(181.5, lb, 200) == pytest.approx(27.5)
+    assert logic.protein_points(82.5, lb, 200) == 0  # half body weight
+    assert logic.protein_points(123.75, lb, 200) == pytest.approx(12.5)
+    # No weigh-in: the protein goal stands in for 1.2x
+    assert logic.protein_marks(None, 240) == (200.0, 240.0)
+    assert logic.protein_points(240, None, 240) == 30
+
+
+def test_macro_points_band():
+    assert logic.macro_points(65, 65) == 10
+    assert logic.macro_points(65 * 1.15, 65) == 10
+    assert logic.macro_points(65 * 0.5, 65) == 0
+    assert logic.macro_points(65 * 1.325, 65) == pytest.approx(5)
+    assert logic.macro_points(10, 0) == 10  # no goal, nothing to miss
+
+
+def test_day_score_averages_carbs_and_fat_over_three_days():
+    d = date(2026, 11, 6)
+    heavy = {"kcal": 2300, "protein_g": 200, "carbs_g": 229, "fat_g": 109}
+    light = {**heavy, "fat_g": 21}
+    alone = logic.day_score(d, {d: heavy}, GOALS, 165)
+    assert alone.fat == 0 and alone.total == 90 and alone.band == "good"
+    # A light day before evens it out (average 65 g)
+    evened = logic.day_score(d, {d - timedelta(days=1): light, d: heavy}, GOALS, 165)
+    assert evened.fat == 10 and evened.total == 100
+    # Days outside the window don't count
+    old = logic.day_score(d, {d - timedelta(days=3): light, d: heavy}, GOALS, 165)
+    assert old.fat == 0
+    assert old.out() == {"score": 90, "kcal": 50, "protein": 30, "carbs": 10, "fat": 0}
+
+
+def test_day_scores_use_the_weigh_in_on_or_before_each_day():
+    d1, d2 = date(2026, 12, 1), date(2026, 12, 2)
+    day = {"kcal": 2300, "protein_g": 180, "carbs_g": 229, "fat_g": 65}
+    weighins = [(date(2026, 11, 1), 150.0), (d2, 180.0)]
+    scores = logic.day_scores([d1, d2, date(2026, 12, 3)], {d1: day, d2: day}, GOALS, weighins)
+    assert set(scores) == {d1, d2}  # days with nothing logged have no score
+    assert scores[d1].protein == 30  # 1.2x of 150 lb
+    assert scores[d2].protein == 25  # 1x of 180 lb
+    assert logic.body_weight_on(date(2026, 10, 1), weighins) is None
+    assert scores[d1].band == "good"
+    low = logic.day_score(d1, {d1: {**day, "kcal": 2000}}, GOALS, 150)
+    assert low.total == 82 and low.band == "ok"

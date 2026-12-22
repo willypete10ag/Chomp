@@ -470,6 +470,9 @@ async def test_get_day_uses_local_midnight(server, conn):
         sixth = await call(client, "get_day", date="2026-10-06")
     assert fifth["totals"]["kcal"] == 143
     assert sixth["totals"]["kcal"] == 0 and sixth["meals"] == []
+    # The day score (#150): one egg is far off every default goal
+    assert fifth["score"] == {"score": 0, "kcal": 0, "protein": 0, "carbs": 0, "fat": 0}
+    assert sixth["score"] is None  # nothing logged
 
 
 @pytest.mark.anyio

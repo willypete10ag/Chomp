@@ -344,12 +344,12 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
     assert f"<h2>{month:%B}</h2>" in text and 'class="years"' in text
     today = text[text.index('class="is-today"') :]
     today = today[: today.index("</a>")]
-    assert 'aria-current="date"' in today and 'class="dot"' in today  # logged, not near goals
+    assert 'aria-current="date"' in today and 'class="dot"' in today  # logged, low score
     assert 'aria-label="Next month"' not in text  # no months past this one
     assert 'aria-label="Previous month"' not in text  # nothing logged before this month
     assert ">Today</a>" in text and 'href="/app"' in text
 
-    # With the goals set to the day's own totals, it is within 10% of each: a star
+    # With the goals set to the day's own totals, it scores 100: a ring
     totals = logic.sum_nutrients(
         x.nutrients
         for m in store.meals_between(conn, *logic.local_day_bounds(now, "America/New_York"))
@@ -358,9 +358,10 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
     store.set_targets(conn, {k: round(totals[k]) for k in logic.CORE})
     text = http.get(f"/app/calendar?month={month:%Y-%m}&part=1").text
     assert text.startswith('<div class="calendar"')  # just the calendar, for the sheet
-    today = text[text.index('class="is-today met"') :]
+    today = text[text.index('class="is-today met good"') :]
     today = today[: today.index("</a>")]
-    assert "near your goals" in today  # ringed
+    assert "score 100" in today  # ringed
+    assert "Day score <b>100</b>" in http.get("/app").text  # and on Today
 
     # An older meal opens earlier months; the year box lists each year back to it
     old = logic.format_utc(datetime(2024, 3, 5, 17, tzinfo=UTC))
@@ -372,23 +373,12 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
     text = http.get("/app/calendar?month=2024-03&date=2024-03-05").text
     assert 'aria-label="Previous month"' not in text  # the first logged month
     assert '<a href="/app?date=2024-03-05" aria-current="date"' in text
-    assert "Tuesday, March 5, 2024, logged" in text
+    assert "Tuesday, March 5, 2024, score " in text
     # Out of range months clamp; bad ones are refused; future days can't be picked
     assert "<h2>March</h2>" in http.get("/app/calendar?month=1999-01").text
     assert http.get("/app/calendar?month=nope").status_code == 400
     future = http.get(f"/app/calendar?month={now.year + 3}-01").text
     assert f"<h2>{month:%B}</h2>" in future
-
-
-def test_near_goals():
-    goals = {"kcal": 2000, "protein_g": 150, "carbs_g": 200, "fat_g": 70}
-    day = {"kcal": 1850, "protein_g": 160, "carbs_g": 185, "fat_g": 75}
-    assert logic.near_goals(day, goals)
-    assert not logic.near_goals({**day, "fat_g": 78}, goals)  # 11% over
-    assert not logic.near_goals({**day, "kcal": 1790}, goals)  # 10.5% under
-    # No goals set: measured against 2,000 kcal and thirds, like Today
-    thirds = logic.with_default_targets({})
-    assert logic.near_goals(thirds, {}) and not logic.near_goals({"kcal": 2000}, {})
 
 
 def test_edit_grams_resnapshots_from_the_food(http, conn, logged):

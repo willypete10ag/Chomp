@@ -269,8 +269,21 @@ class DaySummary(BaseModel):
     )
 
 
+class DayScore(BaseModel):
+    score: int = Field(description="0-100: kcal (up to 50) + protein (30) + carbs (10) + fat (10)")
+    kcal: int = Field(description="50 at the calorie goal, falling to 0 at 500 kcal over or under")
+    protein: int = Field(
+        description="25 for eating 1 g per lb of body weight, up to 5 more by 1.2 g per lb"
+    )
+    carbs: int = Field(description="10 when the last 3 days' average is within 15% of goal")
+    fat: int = Field(description="10 when the last 3 days' average is within 15% of goal")
+
+
 class Day(DaySummary):
     meals: list[Meal]
+    score: DayScore | None = Field(
+        default=None, description="The day's score out of 100; None with nothing logged"
+    )
 
 
 class LogResult(BaseModel):
@@ -1092,8 +1105,10 @@ def build_server(
             Field(description="Local date YYYY-MM-DD, or 'today' / 'yesterday'. Omit for today."),
         ] = None,
     ) -> Day:
-        """Review one day: every meal with its items, the day's totals, and progress against
-        daily targets. Days run midnight to midnight in the user's timezone.
+        """Review one day: every meal with its items, the day's totals, progress against
+        daily targets, and the day's score out of 100 (calories count most, then protein,
+        then carbs and fat over the last 3 days). Days run midnight to midnight in the
+        user's timezone.
 
         Use for "what did I eat today", "how much protein do I have left", and to find
         entry_ids for corrections.
@@ -1104,11 +1119,19 @@ def build_server(
             meals = [meal_out(conn, m["id"]) for m in store.meals_between(conn, start, end)]
             rows = [n for _, n in store.entries_between(conn, start, end)]
             totals = logic.sum_nutrients(rows)
+            targets = store.get_targets(conn)
+            score = None
+            if rows:
+                lo, _ = logic.local_day_bounds(day - timedelta(days=logic.MACRO_DAYS - 1), tz)
+                by_day = logic.totals_by_day(store.entries_between(conn, lo, end), tz)
+                weighins = logic.weighins_lb(store.weights_between(conn, "0", end), tz)
+                score = logic.day_scores([day], by_day, targets, weighins)[day].out()
             return Day(
                 date=day.isoformat(),
                 meals=meals,
                 totals=_nutrients(totals, rows),
-                progress=_progress(totals, store.get_targets(conn)),
+                progress=_progress(totals, targets),
+                score=score,
             )
 
     @server.tool(annotations=LOOKUP)

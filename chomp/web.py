@@ -1112,11 +1112,12 @@ def month_calendar(
     today: date,
     first: date,
     by_day: dict[date, logic.Nutrients],
-    targets: dict[str, float | None],
+    scores: dict[date, logic.DayScore],
 ) -> str:
     """The month view (#71): the month between arrows, a year box, then the days. A dot under
-    days with anything logged, and a ring around days within STAR_WITHIN of every goal
-    (#105). Months run from the first logged one to this one; future days can't be picked."""
+    days with anything logged, and a ring around days by their score (#150): solid at
+    SCORE_GOOD and up, faint from SCORE_OK. Months run from the first logged one to this one;
+    future days can't be picked."""
     last = month_start(today)
     prev_month, next_month = add_months(month, -1), add_months(month, 1)
     prev = (
@@ -1147,12 +1148,11 @@ def month_calendar(
     d = month
     while d.month == month.month:
         n = by_day.get(d)
-        star = n is not None and logic.near_goals(n, targets)
+        score = scores.get(d)
+        band = score.band if score else ""
         mark = '<i class="dot" aria-hidden="true"></i>' if n is not None else ""
-        said = long_date(d, today) + (
-            ", near your goals" if star else ", logged" if n is not None else ""
-        )
-        names_ = [c for c, on in (("is-today", d == today), ("met", star)) if on]
+        said = long_date(d, today) + (f", score {score.total}" if score else "")
+        names_ = [c for c, on in (("is-today", d == today), ("met", band), (band, band)) if on]
         cls = f' class="{" ".join(names_)}"' if names_ else ""
         current = ' aria-current="date"' if d == shown else ""
         if d <= today:
@@ -1163,14 +1163,14 @@ def month_calendar(
         else:
             cells.append(f'<span class="future" aria-hidden="true"><b>{d.day}</b></span>')
         d += timedelta(days=1)
-    within = round(logic.STAR_WITHIN * 100)
     return (
         f'<div class="calendar" data-month="{month.strftime("%Y-%m")}">{head}'
         f'<div class="calgrid"><div class="calnames">{names}</div>'
         f'<div class="caldays">{"".join(cells)}</div></div>'
         '<div class="calfoot"><p class="muted small"><i class="dot" aria-hidden="true"></i>'
-        f' Logged <i class="ring" aria-hidden="true"></i> Within {within}% of every goal'
-        f'</p><a class="button ghost" href="{PREFIX}">Today</a></div></div>'
+        f' Logged <i class="ring" aria-hidden="true"></i> Score {logic.SCORE_GOOD}+'
+        f' <i class="ring ok" aria-hidden="true"></i> {logic.SCORE_OK}+</p>'
+        f'<a class="button ghost" href="{PREFIX}">Today</a></div></div>'
     )
 
 
@@ -2948,6 +2948,18 @@ def add_routes(
         with connect(request) as conn:
             return users.name_of(conn, store.user_of(conn)) or ""
 
+    def weighins(conn, end: str) -> list[tuple[date, float]]:
+        """Every weigh-in before UTC `end` as (local date, lb), for day scores (#150)."""
+        return logic.weighins_lb(store.weights_between(conn, "0", end), tz)
+
+    def day_score_of(conn, day: date) -> logic.DayScore | None:
+        """`day`'s score (#150), loading the days before it that carbs and fat look back on."""
+        lo, _ = logic.local_day_bounds(day - timedelta(days=logic.MACRO_DAYS - 1), tz)
+        _, hi = logic.local_day_bounds(day, tz)
+        by_day = logic.totals_by_day(store.entries_between(conn, lo, hi), tz)
+        scores = logic.day_scores([day], by_day, store.get_targets(conn), weighins(conn, hi))
+        return scores.get(day)
+
     def today() -> date:
         return datetime.now(ZoneInfo(tz)).date()
 
@@ -3407,6 +3419,7 @@ def add_routes(
             moved = logic.activity_by_day(store.activity_between(conn, *bounds(day, day)), tz)
             synced = store.last_activity_sync(conn)
             tiles_section = your_day(conn, day, now) if day <= now else ""
+            score = day_score_of(conn, day) if rows else None
         # Goals not set count as the defaults here (the sliders and History keep the stored ones)
         progress = logic.progress(totals, logic.with_default_targets(targets))
         shown = logic.round_for_display(totals)
@@ -3506,9 +3519,24 @@ def add_routes(
                 + micros.replace('<details class="extras">', '<details class="extras inner">', 1)
                 + "</details>"
             )
+        score_line = ""
+        if score:
+            parts_ = (
+                ("Calories", score.kcal, logic.SCORE_KCAL),
+                ("protein", score.protein, logic.SCORE_PROTEIN),
+                ("carbs", score.carbs, logic.SCORE_MACRO),
+                ("fat", score.fat, logic.SCORE_MACRO),
+            )
+            score_line = (
+                f'<p class="dayscore small {score.band}">Day score <b>{score.total}</b>'
+                f"{NBSP}/{NBSP}100{' so far' if day == now else ''}"
+                f'<span class="muted"> · '
+                + " · ".join(f"{name} {round(got)}/{full}" for name, got, full in parts_)
+                + f" (carbs and fat over {logic.MACRO_DAYS} days)</span></p>"
+            )
         summary.append(
             f'<section class="card macros-card" aria-label="Macros for {e(title)}">'
-            f'<div class="macros">{"".join(macros)}</div>{more_nutrients}'
+            f'<div class="macros">{"".join(macros)}</div>{score_line}{more_nutrients}'
         )
         if not targets["kcal"] and not any(targets[k] for k, _, _ in MACROS):
             summary.append(
@@ -3620,11 +3648,13 @@ def add_routes(
             first = month_start(min(logic.local_date(started, tz), shown) if started else shown)
             month = min(max(month, first), month_start(now))
             end = add_months(month, 1) - timedelta(days=1)
-            lo, _ = logic.local_day_bounds(month, tz)
+            lo, _ = logic.local_day_bounds(month - timedelta(days=logic.MACRO_DAYS - 1), tz)
             _, hi = logic.local_day_bounds(end, tz)
             by_day = logic.totals_by_day(store.entries_between(conn, lo, hi), tz)
-            targets = store.get_targets(conn)
-        body = month_calendar(month, shown, now, first, by_day, targets)
+            scores = logic.day_scores(
+                logic.date_range(month, end), by_day, store.get_targets(conn), weighins(conn, hi)
+            )
+        body = month_calendar(month, shown, now, first, by_day, scores)
         if params.get("part"):
             return HTMLResponse(body, headers=SECURITY_HEADERS)
         back = back_head(day_url(shown), day_title(shown, now), "")
@@ -6880,6 +6910,9 @@ def add_routes(
                 conn, "0" if span == 0 else bounds(first - timedelta(days=90), last)[0], hi
             )
             targets = store.get_targets(conn)
+            scores = logic.day_scores(
+                [d for d in eaten if d >= first], eaten, targets, weighins(conn, hi)
+            )
             synced = store.last_activity_sync(conn)
         days = logic.date_range(first, last)
         # today is still going, so averages use full days; Today's range is today so far
@@ -7028,11 +7061,11 @@ def add_routes(
         if logged:
             kcal = mean(eaten[d]["kcal"] for d in logged) or 0.0
             protein = mean(eaten[d]["protein_g"] for d in logged) or 0.0
-            on = sum(1 for d in logged if logic.near_goals(eaten[d], targets))
+            on = sum(1 for d in logged if scores[d].band == "good")
             goal = f" of {num(targets['kcal'])}" if targets["kcal"] else ""
-            # a box for each day with food logged; gold when calories and macros were on target
+            # a box for each day with food logged; gold when it scored SCORE_GOOD or more
             ate_on = {d: 1.0 for d in eaten if d >= first}
-            stars = {d: "on target" for d in ate_on if logic.near_goals(eaten[d], targets)}
+            stars = {d: f"score {scores[d].total}" for d in ate_on if scores[d].band == "good"}
             heat = charts.heat_strip(ate_on, strip, "kcal", "Days logged", stars)
             cards.append(
                 overview_card(
@@ -7044,7 +7077,8 @@ def add_routes(
                     f"kcal {per}{goal}",
                     # one span, so the flex row wraps it as text
                     f"<span>{num(protein)}{NBSP}g protein · "
-                    f'<span class="on-target">on target {on} of {len(logged)} days</span>'
+                    f'<span class="on-target">scored {logic.SCORE_GOOD}+ on {on} of'
+                    f" {len(logged)} days</span>"
                     f" · {len(logged)} of {len(done) or 1} days logged</span>",
                     heat,
                 )
@@ -7118,6 +7152,9 @@ def add_routes(
             lo, hi = bounds(prev[0] if prev else first, last)
             everything = logic.totals_by_day(store.entries_between(conn, lo, hi), tz)
             targets = store.get_targets(conn)
+            scores = logic.day_scores(
+                [d for d in everything if d >= first], everything, targets, weighins(conn, hi)
+            )
             moved = logic.activity_by_day(store.activity_between(conn, *bounds(first, last)), tz)
         by_day = {d: n for d, n in everything.items() if d >= first}
         before = {d: n for d, n in everything.items() if d < first}
@@ -7142,7 +7179,8 @@ def add_routes(
             return mean((source[d].get(key) or 0.0) for d in among if d in source)
 
         kcal, protein = avg("kcal", full, by_day), avg("protein_g", full, by_day)
-        on = sum(1 for d in full if logic.near_goals(by_day[d], targets))
+        on = sum(1 for d in full if scores[d].band == "good")
+        score = mean(scores[d].total for d in full)
 
         def goal_sub(key: str, unit: str) -> str:
             goal = targets.get(key)
@@ -7169,9 +7207,9 @@ def add_routes(
                     tone="protein",
                 ),
                 tile(
-                    f"{on}",
-                    "Days on target",
-                    f"of {len(full)} within 10% of every goal",
+                    f"{num(score)}",
+                    "Day score",
+                    f"average of 100 · {logic.SCORE_GOOD}+ on {on} of {len(full)} days",
                     tone="kcal",
                 ),
                 tile(
