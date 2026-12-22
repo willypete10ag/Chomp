@@ -538,6 +538,6 @@ def test_day_scores_use_the_weigh_in_on_or_before_each_day():
     assert scores[d1].protein == 30  # 1.2x of 150 lb
     assert scores[d2].protein == 25  # 1x of 180 lb
     assert logic.body_weight_on(date(2026, 10, 1), weighins) is None
-    assert scores[d1].band == "good"
+    assert scores[d1].band == scores[d2].band == "perfect"  # 100 and 95
     low = logic.day_score(d1, {d1: {**day, "kcal": 2000}}, GOALS, 150)
     assert low.total == 82 and low.band == "ok"

@@ -342,9 +342,9 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
     assert r.status_code == 200
     text = r.text
     assert f"<h2>{month:%B}</h2>" in text and 'class="years"' in text
-    today = text[text.index('class="is-today"') :]
+    today = text[text.index('class="is-today scored"') :]
     today = today[: today.index("</a>")]
-    assert 'aria-current="date"' in today and 'class="dot"' in today  # logged, low score
+    assert 'aria-current="date"' in today and 'class="mini low"' in today  # logged, low score
     assert 'aria-label="Next month"' not in text  # no months past this one
     assert 'aria-label="Previous month"' not in text  # nothing logged before this month
     assert ">Today</a>" in text and 'href="/app"' in text
@@ -358,10 +358,11 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
     store.set_targets(conn, {k: round(totals[k]) for k in logic.CORE})
     text = http.get(f"/app/calendar?month={month:%Y-%m}&part=1").text
     assert text.startswith('<div class="calendar"')  # just the calendar, for the sheet
-    today = text[text.index('class="is-today met good"') :]
+    today = text[text.index('class="is-today scored"') :]
     today = today[: today.index("</a>")]
-    assert "score 100" in today  # ringed
-    assert "Day score <b>100</b>" in http.get("/app").text  # and on Today
+    assert "score 100" in today and 'class="mini perfect"' in today  # a gold ring
+    page = http.get("/app").text
+    assert '<div class="score-rings perfect">' in page and "<b>100</b>" in page  # Today's coin
 
     # An older meal opens earlier months; the year box lists each year back to it
     old = logic.format_utc(datetime(2024, 3, 5, 17, tzinfo=UTC))
@@ -372,7 +373,7 @@ def test_month_view_marks_logged_and_near_goal_days(http, conn, logged):
         assert f">{y}</a>" in text
     text = http.get("/app/calendar?month=2024-03&date=2024-03-05").text
     assert 'aria-label="Previous month"' not in text  # the first logged month
-    assert '<a href="/app?date=2024-03-05" aria-current="date"' in text
+    assert '<a href="/app?date=2024-03-05" class="scored" aria-current="date"' in text
     assert "Tuesday, March 5, 2024, score " in text
     # Out of range months clamp; bad ones are refused; future days can't be picked
     assert "<h2>March</h2>" in http.get("/app/calendar?month=1999-01").text

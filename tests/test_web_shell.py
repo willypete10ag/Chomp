@@ -322,6 +322,7 @@ def test_progress_scores_look_back_before_the_range(http, conn):
     sign_in(http)
     # Today alone: 0 for calories (1,000 over), 30 for protein, 0 for carbs and fat (50% over).
     # With an empty day two days ago in the average they're 25% under: 7 each, so 44 in all.
-    assert "Day score <b>44</b>" in http.get("/app").text
+    today = http.get("/app").text
+    assert '<div class="score-rings low">' in today and "<b>44</b><span>Off</span>" in today
     page = http.get("/app/progress/nutrition?days=1").text
     assert ">44<" in page and "Day score" in page

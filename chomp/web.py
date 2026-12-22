@@ -517,6 +517,67 @@ def energy_ring(percent: float, tone: str = "") -> str:
     )
 
 
+# Gold for a perfect day (#150): a metal gradient, defined once per page that draws one
+GOLD_DEFS = (
+    '<svg class="defs" width="0" height="0" aria-hidden="true"><defs>'
+    '<linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#fff1b8"/><stop offset=".35" stop-color="#f5c542"/>'
+    '<stop offset=".7" stop-color="#d9930f"/><stop offset="1" stop-color="#a86a00"/>'
+    "</linearGradient>"
+    '<radialGradient id="coin" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff6cf"/>'
+    '<stop offset=".45" stop-color="#f6cf5a"/><stop offset="1" stop-color="#c58a10"/>'
+    "</radialGradient></defs></svg>"
+)
+SCORE_WORDS = {"perfect": "Perfect", "good": "Great", "ok": "Good", "low": "Off"}
+# Today's score rings, outside in: calories, protein, then carbs and fat together
+SCORE_RINGS = (("kcal", 53.0), ("protein", 42.0), ("carbfat", 31.0))
+
+
+def score_rings(score: logic.DayScore) -> str:
+    """The day score (#150) as three nested rings, each filled by the points its part earned
+    (calories of 50, protein of 30, carbs and fat of 20), the score in the middle. At
+    SCORE_PERFECT and up the rings give way to a gold coin."""
+    earned = {
+        "kcal": score.kcal / logic.SCORE_KCAL,
+        "protein": score.protein / logic.SCORE_PROTEIN,
+        "carbfat": (score.carbs + score.fat) / (2 * logic.SCORE_MACRO),
+    }
+    if score.band == "perfect":
+        art = (
+            '<circle class="coin" cx="60" cy="60" r="52"/>'
+            '<circle class="coin-rim" cx="60" cy="60" r="44"/>'
+        )
+    else:
+        art = ""
+        for key, r in SCORE_RINGS:
+            length = 2 * math.pi * r
+            art += (
+                f'<circle class="track" cx="60" cy="60" r="{r}"/>'
+                f'<circle class="arc {key}" cx="60" cy="60" r="{r}"'
+                f' stroke-dasharray="{length * max(earned[key], 0.0):.1f} {length:.1f}"'
+                ' transform="rotate(-90 60 60)"/>'
+            )
+    return (
+        f'<div class="score-rings {score.band}">'
+        f'<svg viewBox="0 0 120 120" aria-hidden="true">{art}</svg>'
+        f'<div class="score-num"><b>{score.total}</b>'
+        f"<span>{SCORE_WORDS[score.band]}</span></div></div>"
+    )
+
+
+def mini_ring(score: logic.DayScore) -> str:
+    """A calendar day's ring (#150): filled to the score, colored by its band."""
+    r = 48.0
+    length = 2 * math.pi * r
+    return (
+        f'<svg class="mini {score.band}" viewBox="0 0 120 120" aria-hidden="true">'
+        f'<circle class="track" cx="60" cy="60" r="{r}"/>'
+        f'<circle class="arc" cx="60" cy="60" r="{r}"'
+        f' stroke-dasharray="{length * score.total / 100:.1f} {length:.1f}"'
+        ' transform="rotate(-90 60 60)"/></svg>'
+    )
+
+
 def split_ring(totals: Mapping[str, float | None], kcal: str) -> str:
     """Breakdown's macro split as a ring (#105): protein, carbs and fat arcs by their share
     of the calories, the day's calories in the middle."""
@@ -1115,8 +1176,8 @@ def month_calendar(
     scores: dict[date, logic.DayScore],
 ) -> str:
     """The month view (#71): the month between arrows, a year box, then the days. A dot under
-    days with anything logged, and a ring around days by their score (#150): solid at
-    SCORE_GOOD and up, faint from SCORE_OK. Months run from the first logged one to this one;
+    days with anything logged, and a ring around each logged day filled to its score and
+    colored by its band (#150). Months run from the first logged one to this one;
     future days can't be picked."""
     last = month_start(today)
     prev_month, next_month = add_months(month, -1), add_months(month, 1)
@@ -1147,29 +1208,36 @@ def month_calendar(
     cells = ['<span class="pad"></span>'] * ((month.weekday() + 1) % 7)  # Sunday first
     d = month
     while d.month == month.month:
-        n = by_day.get(d)
         score = scores.get(d)
-        band = score.band if score else ""
-        mark = '<i class="dot" aria-hidden="true"></i>' if n is not None else ""
+        mark = mini_ring(score) if score else ""
         said = long_date(d, today) + (f", score {score.total}" if score else "")
-        names_ = [c for c, on in (("is-today", d == today), ("met", band), (band, band)) if on]
+        names_ = [c for c, on in (("is-today", d == today), ("scored", score)) if on]
         cls = f' class="{" ".join(names_)}"' if names_ else ""
         current = ' aria-current="date"' if d == shown else ""
         if d <= today:
             cells.append(
                 f'<a href="{PREFIX}?date={d.isoformat()}"{cls}{current}'
-                f' aria-label="{e(said)}"><b>{d.day}</b>{mark}</a>'
+                f' aria-label="{e(said)}">{mark}<b>{d.day}</b></a>'
             )
         else:
             cells.append(f'<span class="future" aria-hidden="true"><b>{d.day}</b></span>')
         d += timedelta(days=1)
+    legend = (
+        " ".join(
+            f'<i class="swatch {band}" aria-hidden="true"></i>{low}+'
+            for band, low in (
+                ("perfect", logic.SCORE_PERFECT),
+                ("good", logic.SCORE_GOOD),
+                ("ok", logic.SCORE_OK),
+            )
+        )
+        + f' <i class="swatch low" aria-hidden="true"></i>under {logic.SCORE_OK}'
+    )
     return (
-        f'<div class="calendar" data-month="{month.strftime("%Y-%m")}">{head}'
+        f'<div class="calendar" data-month="{month.strftime("%Y-%m")}">{GOLD_DEFS}{head}'
         f'<div class="calgrid"><div class="calnames">{names}</div>'
         f'<div class="caldays">{"".join(cells)}</div></div>'
-        '<div class="calfoot"><p class="muted small"><i class="dot" aria-hidden="true"></i>'
-        f' Logged <i class="ring" aria-hidden="true"></i> Score {logic.SCORE_GOOD}+'
-        f' <i class="ring ok" aria-hidden="true"></i> {logic.SCORE_OK}+</p>'
+        f'<div class="calfoot"><p class="muted small bands">{legend}</p>'
         f'<a class="button ghost" href="{PREFIX}">Today</a></div></div>'
     )
 
@@ -3527,24 +3595,9 @@ def add_routes(
                 + micros.replace('<details class="extras">', '<details class="extras inner">', 1)
                 + "</details>"
             )
-        score_line = ""
-        if score:
-            parts_ = (
-                ("Calories", score.kcal, logic.SCORE_KCAL),
-                ("protein", score.protein, logic.SCORE_PROTEIN),
-                ("carbs", score.carbs, logic.SCORE_MACRO),
-                ("fat", score.fat, logic.SCORE_MACRO),
-            )
-            score_line = (
-                f'<p class="dayscore small {score.band}">Day score <b>{score.total}</b>'
-                f"{NBSP}/{NBSP}100{' so far' if day == now else ''}"
-                f'<span class="muted"> · '
-                + " · ".join(f"{name} {round(got)}/{full}" for name, got, full in parts_)
-                + f" (carbs and fat over {logic.MACRO_DAYS} days)</span></p>"
-            )
         summary.append(
             f'<section class="card macros-card" aria-label="Macros for {e(title)}">'
-            f'<div class="macros">{"".join(macros)}</div>{score_line}{more_nutrients}'
+            f'<div class="macros">{"".join(macros)}</div>{more_nutrients}'
         )
         if not targets["kcal"] and not any(targets[k] for k, _, _ in MACROS):
             summary.append(
@@ -3552,6 +3605,25 @@ def add_routes(
                 "</a>, or tell Claude something like “my protein target is 180 g”.</p>"
             )
         summary.append("</section>")
+        if score:
+            parts_ = (
+                ("kcal", "Calories", score.kcal, logic.SCORE_KCAL),
+                ("protein", "Protein", score.protein, logic.SCORE_PROTEIN),
+                ("carbfat", "Carbs and fat", score.carbs + score.fat, 2 * logic.SCORE_MACRO),
+            )
+            lines = "".join(
+                f'<li><span class="part {key}">{name}</span><b>{round(got)}'
+                f'<span class="muted"> / {full}</span></b></li>'
+                for key, name, got, full in parts_
+            )
+            summary.append(
+                f'<section class="card score-card" aria-label="Day score for {e(title)}:'
+                f' {score.total} of 100">{GOLD_DEFS}'
+                f'<div class="card-head"><h2>Day score{so_far}</h2></div>'
+                f'<div class="score-body">{score_rings(score)}<ul class="score-lines">{lines}</ul>'
+                f'</div><p class="muted small">Carbs and fat count the average of your last'
+                f" {logic.MACRO_DAYS} days.</p></section>"
+            )
         summary.append(tiles_section)
 
         cards = []
@@ -7067,11 +7139,13 @@ def add_routes(
         if logged:
             kcal = mean(eaten[d]["kcal"] for d in logged) or 0.0
             protein = mean(eaten[d]["protein_g"] for d in logged) or 0.0
-            on = sum(1 for d in logged if scores[d].band == "good")
+            on = sum(1 for d in logged if scores[d].total >= logic.SCORE_GOOD)
             goal = f" of {num(targets['kcal'])}" if targets["kcal"] else ""
             # a box for each day with food logged; gold when it scored SCORE_GOOD or more
             ate_on = {d: 1.0 for d in eaten if d >= first}
-            stars = {d: f"score {scores[d].total}" for d in ate_on if scores[d].band == "good"}
+            stars = {
+                d: f"score {scores[d].total}" for d in ate_on if scores[d].total >= logic.SCORE_GOOD
+            }
             heat = charts.heat_strip(ate_on, strip, "kcal", "Days logged", stars)
             cards.append(
                 overview_card(
@@ -7183,7 +7257,7 @@ def add_routes(
             return mean((source[d].get(key) or 0.0) for d in among if d in source)
 
         kcal, protein = avg("kcal", full, by_day), avg("protein_g", full, by_day)
-        on = sum(1 for d in full if scores[d].band == "good")
+        on = sum(1 for d in full if scores[d].total >= logic.SCORE_GOOD)
         score = mean(scores[d].total for d in full)
 
         def goal_sub(key: str, unit: str) -> str:
