@@ -271,7 +271,7 @@ svg.mini.low .arc { stroke: var(--over); }
 .swatch.low { background: var(--over); }
 
 /* Today's day score (#150): nested rings for calories, protein, carbs and fat */
-.score-body { display: flex; align-items: center; gap: 1.25rem; }
+.score-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 1rem 1.25rem; }
 .score-rings { position: relative; width: 8.5rem; height: 8.5rem; flex: none; }
 .score-rings svg { width: 100%; height: 100%; display: block; }
 .score-rings .track { stroke: var(--track); stroke-width: 9; }
@@ -290,7 +290,7 @@ svg.mini.low .arc { stroke: var(--over); }
 .score-rings.good .score-num b { color: var(--accent); }
 .score-rings.ok .score-num b { color: var(--ok-text); }
 .score-rings.low .score-num b { color: var(--over); }
-.score-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; flex: 1; }
+.score-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; flex: 1 1 11rem; }
 .score-lines li { display: flex; justify-content: space-between; gap: .75rem; }
 .score-lines .part { display: flex; align-items: center; white-space: nowrap; font-weight: 500; color: var(--text); }
 .score-lines .part::before { content: ""; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .45rem; background: var(--kcal); }
