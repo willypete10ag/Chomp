@@ -19,11 +19,12 @@
 **On the dashboard** (`/app`, works on a phone and installs to the home screen):
 
 - **Today:** calories left as the big number, macro bars, meals by time. Arrows, a week strip
-  or a month calendar (dots on logged days, a ring around days scoring 85+, a faint one from 70)
-  move between days. Tap a number for that day's Breakdown: calories by macro and meal, top
+  or a month calendar (a ring around each logged day filled to its score: gold at 95+, green
+  at 85+, orange at 70+, red below) move between days. Tap a number for that day's Breakdown: calories by macro and meal, top
   foods, full nutrition facts.
-- **Day score:** each logged day gets a score out of 100, shown under Today's macros and in
-  `get_day`. Calories are worth 50: full at the goal, falling on a curve to 0 at 500 kcal over
+- **Day score:** each logged day gets a score out of 100, shown on Today as three nested rings
+  (calories, protein, carbs and fat, each filled by the points it earned; a gold coin at 95+)
+  and in `get_day`. Calories are worth 50: full at the goal, falling on a curve to 0 at 500 kcal over
   or under (100 off still earns 48, 300 off 32). Protein is worth 30: 25 for eating 1 g per lb
   of your latest weigh-in, and up to 5 more by 1.2 g per lb; more never costs anything (with no
   weigh-in, your protein goal counts as the 1.2x). Carbs and fat are worth 10 each, judged on

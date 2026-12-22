@@ -82,8 +82,9 @@ that met it, the weeks since the first workout); Training shows it as a Gym days
 Training tile as "n of goal days this week", and `get_workouts` reports it. Icons are Lucide (ISC, `static/LICENSE-lucide.txt`) inlined from `static/icons.svg`.
 Screens: Today
 (any day via arrows, a seven-day strip, or the month view at `/app/calendar` that tapping the
-day's title opens as a sheet, with a dot on logged days and a ring around days by their day score (#150:
-`logic.day_scores`; solid at 85+, faint from 70), months back to the first logged one and a year list; an Energy card (#105) with a ring
+day's title opens as a sheet, with a ring around each logged day filled to its day score (#150: `logic.day_scores`; gold at
+95+, green 85+, orange 70+, red below), a Day score card of three nested points rings (calories,
+protein, carbs and fat; a gold coin at 95+), months back to the first logged one and a year list; an Energy card (#105) with a ring
 and calories left as the big number, amber up to 100 kcal over the goal and red past that,
 eaten, burned so far, net and the goal, and a … sheet (`/app/day-menu`: Breakdown, Edit goals,
 Pick a day); then protein/carbs/fat with bars, and More nutrients folding away fiber/sugar/
@@ -311,7 +312,8 @@ Tool descriptions matter: they are Claude's only documentation. Each should say 
   weigh-in on or before the day, the last 5 between 1x and 1.2x, 0 at 0.5x; with no weigh-in the
   protein goal is the 1.2x), carbs and fat 10 each on the average of the logged days among the
   last 3 (within 15% of goal full, 0 at 50% off). Unset goals count as the defaults, as on Today.
-  Bands: 85+ "good" (ring, gold on Progress), 70–84 "ok" (faint ring).
+  Bands (`DayScore.band`): 95+ "perfect" (gold), 85–94 "good", 70–84 "ok", "low" below; 85+
+  counts as on target on Progress.
 - Portions (#75, migration 0010): people log counts ("3 handfuls"), not grams. `portions` holds
   each user's named amount of a food (`name`, `grams` for one, `estimated`). With no portion
   for a count, the agent asks for an exact weight or an estimate; an estimate is the food's

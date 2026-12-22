@@ -19,6 +19,8 @@
   --steps: #0f87a3;
   --train: #6a45e0;
   --over: #c62828;
+  --ok: #f07c1e;  /* a 70-84 day score (#150): orange, kept apart from a perfect day's gold */
+  --ok-text: #b4540a;
   --track: #e3e9e5;
   --on-accent: #ffffff;
   --flash: #e1f4ea;
@@ -51,6 +53,8 @@
     --steps: #2fd6f2;
     --train: #9d7cff;
     --over: #ff5c5c;
+    --ok: #ff8f3d;
+    --ok-text: #ff8f3d;
     --track: rgb(255 255 255 / .09);
     --on-accent: #04140b;
     --flash: #12301f;
@@ -80,6 +84,8 @@
   --steps: #2fd6f2;
   --train: #9d7cff;
   --over: #ff5c5c;
+  --ok: #ff8f3d;
+  --ok-text: #ff8f3d;
   --track: rgb(255 255 255 / .09);
   --on-accent: #04140b;
   --flash: #12301f;
@@ -238,28 +244,59 @@ a.step:active { background: var(--track); }
 .caldays a.is-today { border-color: var(--accent); }
 .caldays a[aria-current] { background: var(--accent); color: var(--on-accent); }
 .caldays a:active { background: var(--track); }
-.calendar .dot {
-  display: inline-block; width: .38rem; height: .38rem; border-radius: 50%;
-  background: var(--accent); margin-top: .2rem;
+/* Each logged day (#150): a ring filled to its score, colored by its band */
+.caldays a { position: relative; }
+.caldays a.scored b {
+  display: inline-flex; align-items: center; justify-content: center; width: 2.1rem; height: 2.1rem;
+  margin-top: -.25rem; font-weight: 600;
 }
-/* A day scoring 85+ (#150): a ring around its date; a faint one from 70 */
-.caldays a.met b {
-  display: inline-flex; align-items: center; justify-content: center; width: 1.8rem; height: 1.8rem;
-  margin-top: -.2rem; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--accent);
-}
-.caldays a.met .dot { margin-top: 0; }
-.calendar .ring {
-  display: inline-block; width: .8rem; height: .8rem; border-radius: 50%;
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.caldays a[aria-current] .dot { background: var(--on-accent); }
-.caldays a[aria-current].met b { box-shadow: inset 0 0 0 2px var(--on-accent); }
-.caldays a.met.ok b, .calendar .ring.ok { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
-.caldays a[aria-current].met.ok b { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--on-accent) 45%, transparent); }
+.caldays svg.mini { position: absolute; top: .1rem; left: 50%; width: 2.1rem; height: 2.1rem; transform: translateX(-50%); }
+.calendar svg.defs, .score-card svg.defs { position: absolute; }
+svg.mini circle, .score-rings circle { fill: none; stroke-linecap: round; }
+svg.mini .track { stroke: var(--track); stroke-width: 11; }
+svg.mini .arc { stroke-width: 11; }
+svg.mini.perfect .arc, .swatch.perfect { stroke: url(#gold); }
+svg.mini.perfect { filter: drop-shadow(0 0 3px rgb(245 180 40 / .7)); }
+svg.mini.good .arc { stroke: var(--accent); }
+svg.mini.ok .arc { stroke: var(--ok); }
+svg.mini.low .arc { stroke: var(--over); }
+.caldays a[aria-current] { background: var(--surface-2); color: var(--text); border-color: var(--text); }
 .calfoot { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .75rem; }
 .calfoot p { margin: 0; }
-.calfoot .dot, .calfoot .ring { vertical-align: middle; margin: 0 .1rem 0 .4rem; }
-.calfoot .dot:first-child { margin-left: 0; }
+.swatch { display: inline-block; width: .7rem; height: .7rem; border-radius: 50%; vertical-align: middle; margin: 0 .2rem 0 .5rem; }
+.swatch:first-child { margin-left: 0; }
+.swatch.perfect { background: linear-gradient(135deg, #fff1b8, #f5c542 40%, #d9930f 75%, #a86a00); box-shadow: 0 0 4px rgb(245 180 40 / .8); }
+.swatch.good { background: var(--accent); }
+.swatch.ok { background: var(--ok); }
+.swatch.low { background: var(--over); }
+
+/* Today's day score (#150): nested rings for calories, protein, carbs and fat */
+.score-body { display: flex; align-items: center; gap: 1.25rem; }
+.score-rings { position: relative; width: 8.5rem; height: 8.5rem; flex: none; }
+.score-rings svg { width: 100%; height: 100%; display: block; }
+.score-rings .track { stroke: var(--track); stroke-width: 9; }
+.score-rings .arc { stroke-width: 9; }
+.score-rings .arc.kcal { stroke: var(--kcal); }
+.score-rings .arc.protein { stroke: var(--protein); }
+.score-rings .arc.carbfat { stroke: var(--fat); }
+.score-rings .coin { fill: url(#coin); stroke: #a86a00; stroke-opacity: .5; stroke-width: 2; }
+.score-rings .coin-rim { stroke: #fff3c4; stroke-opacity: .75; stroke-width: 1.5; }
+.score-rings.perfect svg { filter: drop-shadow(0 3px 6px rgb(160 105 0 / .35)) drop-shadow(0 0 12px rgb(255 196 60 / .45)); }
+.score-num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.score-num b { font-size: 1.6rem; font-weight: 800; line-height: 1; letter-spacing: -.02em; }
+.score-num span { font-size: .72rem; font-weight: 600; color: var(--muted); margin-top: .15rem; }
+.score-rings.perfect .score-num b { font-size: 2.2rem; color: #6b4300; }
+.score-rings.perfect .score-num span { color: #6b4300; }
+.score-rings.good .score-num b { color: var(--accent); }
+.score-rings.ok .score-num b { color: var(--ok-text); }
+.score-rings.low .score-num b { color: var(--over); }
+.score-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; flex: 1; }
+.score-lines li { display: flex; justify-content: space-between; gap: .75rem; }
+.score-lines .part { display: flex; align-items: center; white-space: nowrap; font-weight: 500; color: var(--text); }
+.score-lines .part::before { content: ""; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .45rem; background: var(--kcal); }
+.score-lines .part.protein::before { background: var(--protein); }
+.score-lines .part.carbfat::before { background: var(--fat); }
+.score-card > p { margin: .75rem 0 0; }
 
 /* The month view as a sheet over Today */
 .cal-layer {
@@ -1795,6 +1832,3 @@ kbd {
 }
 /* A sheet or the page takes focus to move the reader there, not to show a ring */
 .sheet:focus-visible, .cal-sheet:focus-visible, main:focus-visible { outline: none; }
-/* The day's score under the macros (#150) */
-.dayscore { margin: .6rem 0 0; }
-.dayscore.good b { color: var(--accent); }

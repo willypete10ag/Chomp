@@ -374,8 +374,8 @@ PROTEIN_BONUS = 5
 # over day can be made up the next: full points within MACRO_FULL of the goal, 0 at MACRO_ZERO
 MACRO_DAYS = 3
 MACRO_FULL, MACRO_ZERO = 0.15, 0.50
-# Calendar bands
-SCORE_GOOD, SCORE_OK = 85, 70
+# Bands for the rings: gold from SCORE_PERFECT, green from SCORE_GOOD, orange from SCORE_OK
+SCORE_PERFECT, SCORE_GOOD, SCORE_OK = 95, 85, 70
 
 
 @dataclass(frozen=True)
@@ -393,8 +393,11 @@ class DayScore:
 
     @property
     def band(self) -> str:
-        """good (85+), ok (70-84) or "" below."""
-        return "good" if self.total >= SCORE_GOOD else "ok" if self.total >= SCORE_OK else ""
+        """perfect (95+), good (85-94), ok (70-84) or low."""
+        t = self.total
+        if t >= SCORE_PERFECT:
+            return "perfect"
+        return "good" if t >= SCORE_GOOD else "ok" if t >= SCORE_OK else "low"
 
     def out(self) -> dict[str, int]:
         return {
