@@ -2952,6 +2952,14 @@ def add_routes(
         """Every weigh-in before UTC `end` as (local date, lb), for day scores (#150)."""
         return logic.weighins_lb(store.weights_between(conn, "0", end), tz)
 
+    def scores_from(conn, first: date, last: date, targets) -> dict[date, logic.DayScore]:
+        """Scores (#150) for the logged days first..last, loading the days before `first` that
+        carbs and fat look back on."""
+        lo, _ = logic.local_day_bounds(first - timedelta(days=logic.MACRO_DAYS - 1), tz)
+        _, hi = logic.local_day_bounds(last, tz)
+        by_day = logic.totals_by_day(store.entries_between(conn, lo, hi), tz)
+        return logic.day_scores(logic.date_range(first, last), by_day, targets, weighins(conn, hi))
+
     def day_score_of(conn, day: date) -> logic.DayScore | None:
         """`day`'s score (#150), loading the days before it that carbs and fat look back on."""
         lo, _ = logic.local_day_bounds(day - timedelta(days=logic.MACRO_DAYS - 1), tz)
@@ -6910,9 +6918,7 @@ def add_routes(
                 conn, "0" if span == 0 else bounds(first - timedelta(days=90), last)[0], hi
             )
             targets = store.get_targets(conn)
-            scores = logic.day_scores(
-                [d for d in eaten if d >= first], eaten, targets, weighins(conn, hi)
-            )
+            scores = scores_from(conn, first, last, targets)
             synced = store.last_activity_sync(conn)
         days = logic.date_range(first, last)
         # today is still going, so averages use full days; Today's range is today so far
@@ -7152,9 +7158,7 @@ def add_routes(
             lo, hi = bounds(prev[0] if prev else first, last)
             everything = logic.totals_by_day(store.entries_between(conn, lo, hi), tz)
             targets = store.get_targets(conn)
-            scores = logic.day_scores(
-                [d for d in everything if d >= first], everything, targets, weighins(conn, hi)
-            )
+            scores = scores_from(conn, first, last, targets)
             moved = logic.activity_by_day(store.activity_between(conn, *bounds(first, last)), tz)
         by_day = {d: n for d, n in everything.items() if d >= first}
         before = {d: n for d, n in everything.items() if d < first}
