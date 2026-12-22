@@ -361,21 +361,139 @@ def with_default_targets(targets: Mapping[str, float | None]) -> dict[str, float
     return out
 
 
-# A star on the calendar (#71): calories, protein, carbs and fat each within this share of
-# their goals
-STAR_WITHIN = 0.10
+# Day score (#150): 0-100, calories weighted most, then protein, then carbs and fat. Calories
+# fall off on a curve and reach 0 this far over or under the goal.
+SCORE_KCAL, SCORE_PROTEIN, SCORE_MACRO = 50, 30, 10  # SCORE_MACRO each for carbs and fat
+KCAL_ZERO_AT = 500.0
+# Protein in g per lb of body weight: full base points at the floor, the bonus builds up to the
+# goal, and nothing below the zero point. With no weigh-in, the protein goal stands in for
+# PROTEIN_GOAL_X.
+PROTEIN_ZERO_X, PROTEIN_FLOOR_X, PROTEIN_GOAL_X = 0.5, 1.0, 1.2
+PROTEIN_BONUS = 5
+# Carbs and fat are judged on the average of the logged days among the last MACRO_DAYS, so an
+# over day can be made up the next: full points within MACRO_FULL of the goal, 0 at MACRO_ZERO
+MACRO_DAYS = 3
+MACRO_FULL, MACRO_ZERO = 0.15, 0.50
+# Calendar bands
+SCORE_GOOD, SCORE_OK = 85, 70
 
 
-def near_goals(totals: Mapping[str, float | None], targets: Mapping[str, float | None]) -> bool:
-    """True when calories and each macro land within STAR_WITHIN of their goals. Goals not
-    set count as the defaults (with_default_targets), as on Today."""
+@dataclass(frozen=True)
+class DayScore:
+    """A day's score out of 100 and its parts (unrounded points)."""
+
+    kcal: float
+    protein: float
+    carbs: float
+    fat: float
+
+    @property
+    def total(self) -> int:
+        return round(self.kcal + self.protein + self.carbs + self.fat)
+
+    @property
+    def band(self) -> str:
+        """good (85+), ok (70-84) or "" below."""
+        return "good" if self.total >= SCORE_GOOD else "ok" if self.total >= SCORE_OK else ""
+
+    def out(self) -> dict[str, int]:
+        return {
+            "score": self.total,
+            "kcal": round(self.kcal),
+            "protein": round(self.protein),
+            "carbs": round(self.carbs),
+            "fat": round(self.fat),
+        }
+
+
+def _ramp(x: float, zero: float, full: float) -> float:
+    """0 at `zero`, 1 at `full`, linear between and flat outside."""
+    return min(max((x - zero) / (full - zero), 0.0), 1.0)
+
+
+def kcal_points(eaten: float, goal: float) -> float:
+    """SCORE_KCAL at the goal, falling as the square of the miss to 0 at KCAL_ZERO_AT off."""
+    off = min(abs(eaten - goal) / KCAL_ZERO_AT, 1.0)
+    return SCORE_KCAL * (1 - off * off)
+
+
+def protein_marks(body_lb: float | None, protein_goal: float) -> tuple[float, float]:
+    """The protein floor and goal in grams: PROTEIN_FLOOR_X and PROTEIN_GOAL_X times body
+    weight in lb, or from the protein goal when there's no weigh-in."""
+    per_x = body_lb if body_lb else protein_goal / PROTEIN_GOAL_X
+    return PROTEIN_FLOOR_X * per_x, PROTEIN_GOAL_X * per_x
+
+
+def protein_points(eaten: float, body_lb: float | None, protein_goal: float) -> float:
+    """Up to SCORE_PROTEIN - PROTEIN_BONUS for reaching the floor (from 0 at PROTEIN_ZERO_X),
+    plus up to PROTEIN_BONUS between the floor and the goal. Going past the goal costs
+    nothing."""
+    floor, goal = protein_marks(body_lb, protein_goal)
+    zero = floor * PROTEIN_ZERO_X / PROTEIN_FLOOR_X
+    base = (SCORE_PROTEIN - PROTEIN_BONUS) * _ramp(eaten, zero, floor)
+    return base + PROTEIN_BONUS * _ramp(eaten, floor, goal)
+
+
+def macro_points(average: float, goal: float) -> float:
+    """SCORE_MACRO within MACRO_FULL of the goal, 0 at MACRO_ZERO off, linear between."""
+    if not goal:
+        return float(SCORE_MACRO)
+    off = abs(average / goal - 1)
+    return SCORE_MACRO * _ramp(-off, -MACRO_ZERO, -MACRO_FULL)
+
+
+def body_weight_on(day: date, weighins: Sequence[tuple[date, float]]) -> float | None:
+    """The last weigh-in (any unit) on or before `day` from (date, weight) oldest first."""
+    found = None
+    for d, w in weighins:
+        if d > day:
+            break
+        found = w
+    return found
+
+
+def weighins_lb(rows: Iterable[Mapping], tz: str) -> list[tuple[date, float]]:
+    """(local date, lb) for weigh-in rows (measured_at UTC, kg), in the rows' order."""
+    return [(local_date(r["measured_at"], tz), r["kg"] / KG_PER_LB) for r in rows]
+
+
+def day_score(
+    day: date,
+    by_day: Mapping[date, Mapping[str, float | None]],
+    targets: Mapping[str, float | None],
+    body_lb: float | None = None,
+) -> DayScore:
+    """Score `day` (which must be in by_day). Carbs and fat use the logged days among the
+    MACRO_DAYS ending on it, so by_day should reach that far back. Goals not set count as
+    the defaults (with_default_targets), as on Today."""
     goals = with_default_targets(targets)
-    for k in CORE:
-        goal = goals[k]
-        eaten = totals.get(k) or 0.0
-        if not goal or abs(eaten - goal) > STAR_WITHIN * goal:
-            return False
-    return True
+    n = by_day[day]
+    window = [
+        by_day[d] for d in (day - timedelta(days=i) for i in range(MACRO_DAYS)) if d in by_day
+    ]
+
+    def avg(key: str) -> float:
+        return sum(w.get(key) or 0.0 for w in window) / len(window)
+
+    return DayScore(
+        kcal=kcal_points(n.get("kcal") or 0.0, goals["kcal"]),
+        protein=protein_points(n.get("protein_g") or 0.0, body_lb, goals["protein_g"]),
+        carbs=macro_points(avg("carbs_g"), goals["carbs_g"]),
+        fat=macro_points(avg("fat_g"), goals["fat_g"]),
+    )
+
+
+def day_scores(
+    days: Iterable[date],
+    by_day: Mapping[date, Mapping[str, float | None]],
+    targets: Mapping[str, float | None],
+    weighins: Sequence[tuple[date, float]] = (),
+) -> dict[date, DayScore]:
+    """Scores for each of `days` that has food logged. `weighins` are (local date, lb), oldest
+    first; each day uses the last one on or before it."""
+    return {
+        d: day_score(d, by_day, targets, body_weight_on(d, weighins)) for d in days if d in by_day
+    }
 
 
 def macro_split(totals: Mapping[str, float | None]) -> dict[str, float] | None:

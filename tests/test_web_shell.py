@@ -279,7 +279,7 @@ def test_export_downloads(http, conn):
 
 def test_overview_nutrition_days_logged_and_on_target(http, conn):
     """Nutrition's card on Overview has the training-style calendar: a box for each day with
-    food logged, gold for a day with calories and each macro within 10% of the goals."""
+    food logged, gold for a day scoring 85 or more (#150)."""
     from datetime import UTC, datetime, timedelta
 
     from test_tools import add_food
@@ -291,8 +291,8 @@ def test_overview_nutrition_days_logged_and_on_target(http, conn):
 
     store.set_targets(conn, {"kcal": 2000})  # macros default to a third of the calories each
     day = add_food(conn, "Whole day", 2000, 2000 / 12, 2000 / 12, 2000 / 27)
-    store.log_meal(conn, [(day, 100)], ago(3), None)  # on target
-    store.log_meal(conn, [(day, 50)], ago(5), None)  # logged, half the goals
+    store.log_meal(conn, [(day, 100)], ago(3), None)  # scores 100
+    store.log_meal(conn, [(day, 50)], ago(8), None)  # logged, half the goals
     sign_in(http)
     page = http.get("/app/progress").text.replace("\xa0", " ")
     card = page.split('class="ov-card tone-kcal"')[1].split("</a>")[0]
@@ -300,5 +300,28 @@ def test_overview_nutrition_days_logged_and_on_target(http, conn):
     strip = card.split('class="heat kcal"')[1].split("</svg>")[0]
     assert strip.count("<rect") == 30 and 'aria-label="Days logged"' in card
     assert strip.count('class="mark"') == 1 and strip.count('class="lv4"') == 1
-    assert ", on target</title>" in strip
-    assert "on target 1 of 2 days" in card and "2 of 29 days logged" in card
+    assert ", score 100</title>" in strip
+    assert "scored 85+ on 1 of 2 days" in card and "2 of 29 days logged" in card
+
+
+def test_progress_scores_look_back_before_the_range(http, conn):
+    """Carbs and fat in the day score (#150) average the days before the range too, so a
+    one-day range scores today as Today does."""
+    from datetime import UTC, datetime, timedelta
+
+    from test_tools import add_food
+
+    from chomp import logic, store
+
+    store.set_targets(conn, {"kcal": 2000})
+    day = add_food(conn, "Whole day", 2000, 2000 / 12, 2000 / 12, 2000 / 27)
+    lean = add_food(conn, "Lean", 0, 0, 0, 0)
+    now = datetime.now(UTC)
+    store.log_meal(conn, [(day, 150)], logic.format_utc(now), None)  # 50% over on carbs and fat
+    store.log_meal(conn, [(lean, 100)], logic.format_utc(now - timedelta(days=2)), None)
+    sign_in(http)
+    # Today alone: 0 for calories (1,000 over), 30 for protein, 0 for carbs and fat (50% over).
+    # With an empty day two days ago in the average they're 25% under: 7 each, so 44 in all.
+    assert "Day score <b>44</b>" in http.get("/app").text
+    page = http.get("/app/progress/nutrition?days=1").text
+    assert ">44<" in page and "Day score" in page

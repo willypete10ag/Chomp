@@ -82,8 +82,8 @@ that met it, the weeks since the first workout); Training shows it as a Gym days
 Training tile as "n of goal days this week", and `get_workouts` reports it. Icons are Lucide (ISC, `static/LICENSE-lucide.txt`) inlined from `static/icons.svg`.
 Screens: Today
 (any day via arrows, a seven-day strip, or the month view at `/app/calendar` that tapping the
-day's title opens as a sheet, with a dot on logged days and a ring around days within 10% of
-every goal, months back to the first logged one and a year list; an Energy card (#105) with a ring
+day's title opens as a sheet, with a dot on logged days and a ring around days by their day score (#150:
+`logic.day_scores`; solid at 85+, faint from 70), months back to the first logged one and a year list; an Energy card (#105) with a ring
 and calories left as the big number, amber up to 100 kcal over the goal and red past that,
 eaten, burned so far, net and the goal, and a … sheet (`/app/day-menu`: Breakdown, Edit goals,
 Pick a day); then protein/carbs/fat with bars, and More nutrients folding away fiber/sugar/
@@ -104,9 +104,8 @@ value for a nutrient counts as none of it, and a nutrient no food that day repor
 out), the Progress overview (`/app/progress`, 30D by default: energy balance on full days with
 both food and burned energy, the weight trend and its weekly rate, steps a day against the
 period before, workouts a week with a heat strip, and calories and protein against the goals
-with the same calendar of days logged, gold on days on target (calories and each macro within
-10%); each card opens its screen), Nutrition (tiles for calories and protein a day against the goals
-and the period before, days on target and days logged, averaged over full days; calories and
+with the same calendar of days logged, gold on days scoring 85+; each card opens its screen), Nutrition (tiles for calories and protein a day against the goals
+and the period before, the average day score and days at 85+, days logged, averaged over full days; calories and
 protein charts with goal lines, the rolling average and Compare; energy balance when activity
 is here; each day with a slim macro bar links to that day and its Breakdown),
 Weight (#94, `/app/progress/weight`: the trend weight in lb as the hero with the latest reading,
@@ -288,7 +287,7 @@ local-only mode everything is the owner's.
 | `update_entry` | Change the amount or swap food; re-snapshots macros | `entry_id`, `grams?` or `servings?`, `food_id?`, `estimated?` (new grams count as exact unless set) |
 | `update_meal` | Move a meal to a different time, or change its label or note | `meal_id`, `eaten_at?`, `meal_label?`, `note?` |
 | `delete_entry` | Remove a mistaken entry; deletes the meal when its last entry goes | `entry_id` |
-| `get_day` | All meals/entries + totals for a local date, with progress against targets | `date` |
+| `get_day` | All meals/entries + totals for a local date, with progress against targets and the day score (#150) | `date` |
 | `get_totals` | Aggregates, per-day totals and daily averages over a range (inclusive local dates), with progress against targets | `start`, `end?` |
 | `confirm_food` | Mark a food verified once the user approves it (an OFF hit, a restaurant or home-cooked food, anything), optionally correcting its macros | `food_id`, `confirmed?` (false to unconfirm), macros?, `micronutrients?`, `micronutrients_percent_dv?`, `per_serving_g?` |
 | `set_targets` | Set daily kcal/protein/carbs/fat targets; only given ones change | `kcal?`, `protein_g?`, `carbs_g?`, `fat_g?`, `clear?` |
@@ -307,6 +306,12 @@ Tool descriptions matter: they are Claude's only documentation. Each should say 
 - Label details (#63, migration 0009): saturated, trans, polyunsaturated and monounsaturated fat, cholesterol, added sugars and sugar alcohols (`logic.DETAILS`), nullable like fiber, sugar and sodium, mapped from FDC and OFF (`polyols`), read by the label OCR and the New food form, and backfilled into cached unconfirmed foods the same way as vitamins. Net carbs (carbs − fiber − sugar alcohols) is computed on the Breakdown, only when sugar alcohols are known.
 - Vitamins and minerals (#53, migration 0007): nullable `foods`/`entries` columns named with their unit (`vitamin_d_mcg`, `iron_mg`, ...; list and FDA Daily Values in `logic.MICROS` / `logic.DAILY_VALUES`). NULL means the source didn't report it. Tool results carry the known ones in `micronutrients`; a total names the ones only some items reported in `micronutrients_partial` (the sum is a floor). FDC and OFF amounts are converted from their reported unit (vitamin D IU → mcg; vitamin A IU is skipped). A cached, unconfirmed upstream food that lacks them gains them the next time the same record comes back; logged entries keep their snapshots.
 - One `foods` row per upstream record (unique `(source, source_id)`).
+- Day score (#150, `logic.day_score`): 0–100 from the day's totals, never stored. Calories 50
+  (`50 × (1 − (off / 500)²)`, over and under alike), protein 30 (25 at 1 g per lb of the last
+  weigh-in on or before the day, the last 5 between 1x and 1.2x, 0 at 0.5x; with no weigh-in the
+  protein goal is the 1.2x), carbs and fat 10 each on the average of the logged days among the
+  last 3 (within 15% of goal full, 0 at 50% off). Unset goals count as the defaults, as on Today.
+  Bands: 85+ "good" (ring, gold on Progress), 70–84 "ok" (faint ring).
 - Portions (#75, migration 0010): people log counts ("3 handfuls"), not grams. `portions` holds
   each user's named amount of a food (`name`, `grams` for one, `estimated`). With no portion
   for a count, the agent asks for an exact weight or an estimate; an estimate is the food's

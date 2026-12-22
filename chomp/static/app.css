@@ -242,7 +242,7 @@ a.step:active { background: var(--track); }
   display: inline-block; width: .38rem; height: .38rem; border-radius: 50%;
   background: var(--accent); margin-top: .2rem;
 }
-/* A day within 10% of every goal (#105): a ring around its date */
+/* A day scoring 85+ (#150): a ring around its date; a faint one from 70 */
 .caldays a.met b {
   display: inline-flex; align-items: center; justify-content: center; width: 1.8rem; height: 1.8rem;
   margin-top: -.2rem; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--accent);
@@ -254,6 +254,8 @@ a.step:active { background: var(--track); }
 }
 .caldays a[aria-current] .dot { background: var(--on-accent); }
 .caldays a[aria-current].met b { box-shadow: inset 0 0 0 2px var(--on-accent); }
+.caldays a.met.ok b, .calendar .ring.ok { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.caldays a[aria-current].met.ok b { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--on-accent) 45%, transparent); }
 .calfoot { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .75rem; }
 .calfoot p { margin: 0; }
 .calfoot .dot, .calfoot .ring { vertical-align: middle; margin: 0 .1rem 0 .4rem; }
@@ -1793,3 +1795,6 @@ kbd {
 }
 /* A sheet or the page takes focus to move the reader there, not to show a ring */
 .sheet:focus-visible, .cal-sheet:focus-visible, main:focus-visible { outline: none; }
+/* The day's score under the macros (#150) */
+.dayscore { margin: .6rem 0 0; }
+.dayscore.good b { color: var(--accent); }
